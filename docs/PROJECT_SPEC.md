@@ -1,0 +1,91 @@
+# Product spec — 学生向けリユースフリマ
+
+更新日: 2026-12-03 / 個人開発 / UTTC AIコース  
+根拠: [UTTCハッカソン概要](https://app.notion.com/p/utokyotechclub/hackathon-3b4b8178296f80288c68c77b71d5a308)
+
+## 1. 方針
+学生向けに教科書・参考書・電卓・PC周辺機器などを出品/購入できるリユースフリマを作る。出品者には中古価格の目安を示し、購入者には特徴の近い商品を見つけやすくする。価値は、学生が必要なものを手頃に入手し、不要になったものを次の学生へ回せること。学生身分の確認や大学メール制限はMVPでは行わない。
+
+## 2. 期限・提出
+- フォーム締切: 2026-12-09(水) 23:59 JST。12/9は提出と最終確認にあてる。
+- Demo Day: 12/12。デモ用ユーザー/商品データを準備し、短い発表で一連の流れを実演する。
+- 個人用FE/BEリポジトリURL、ブランチ、デプロイURL等をフォームに記載する。
+
+## 3. AIコース必須要件
+- Reactフロントエンド、Pythonバックエンド
+- ユーザー登録・認証
+- 商品出品（商品情報入力）
+- 購入フロー（決済API不要）
+- 教師あり学習による商品予測/分類を1つ
+- 教師なし学習によるラベルなしデータの構造発見を1つ
+- FEはVercel、BEはCloud Run、DBはCloud SQLへデプロイ
+
+概要が挙げるデータ候補: MerRec、Amazon Reviews 2023、Kaggle eCommerce behavior data。全量利用は不要で、部分利用または自前データも可。小さく再現できるサンプルを選び、出典・対象件数・利用条件を記録する。概要の具体的な流れは、UI/DB/API設計、設計レビュー、早期デプロイ、API/FE連携、AI/ML連携、デモ準備を推奨している。
+
+## 4. MVP画面とフロー
+1. サインアップ/ログイン
+2. 商品一覧
+3. 商品詳細（類似商品を表示）
+4. 出品フォーム（タイトル、説明、カテゴリ、任意ブランド、状態、希望価格、価格目安）
+5. 購入確認
+6. 購入完了
+7. 購入履歴（余裕があれば）
+
+出品: 登録→ログイン→商品入力→価格目安→出品。購入: ログイン→一覧/詳細→類似商品→購入確定（模擬）→完了。
+カート、決済、DM、レビュー、画像アップロード、学生身分確認はMVP必須に含めない。余裕ができてから検討。画像は任意URLまたはカテゴリ用プレースホルダー。
+
+## 5. ML/AI機能
+### 教師あり: 中古価格の目安
+- 商品名/カテゴリ/ブランド（任意）/状態などを特徴量にして、学習済み回帰モデルが価格の目安（円）を返す。
+- 出品者は希望価格を自由に決められる。予測値は保証ではなく参考値と表示。
+- データ候補はAmazon Reviews 2023の小さな価格付き商品メタデータサンプル。取得と利用条件を確認し、難しければ要件で許容された小規模自前データを使い、その限界を説明する。
+- 学習/評価を分離し、データ件数、評価指標、前処理、モデル版を記録する。
+- API案: POST /api/v1/ml/price-estimate → estimated_price_yen, range_low_yen, range_high_yen, model_version。
+
+### 教師なし: 類似商品グループ
+- 商品のカテゴリ、価格、状態、タイトル等から、正解ラベルを使わずクラスタリングする。
+- 商品詳細に同じグループの出品を「似ている商品」として表示。
+- 前処理、特徴量、クラスタ数、件数を記録する。初期データ/モデル未ロード時の分かりやすいフォールバックを設ける。
+- API案: GET /api/v1/ml/similar-products?product_id=...
+
+### Gemini API
+AIコースの技術スタックにはGoogle Gemini APIが記載されている。出品情報から商品説明文の下書きを作る機能を候補とする。実装前にUTTC支給キーか、料金の負担先/上限を確認する。個人キーや個人課金を使わない。キーが未提供の場合もコアフローを動作可能に保ち、Gemini要件の扱いをメンターに確認する。
+
+## 6. 認証・構成
+- FE: 既存のReact + TypeScript + Vite repo、Firebase Authの再利用可否を確認、Vercel。
+- BE: Python + FastAPI、Cloud Run。
+- DB: Cloud SQL MySQL。UTTC管理プロジェクト内の既存資源を確認し、個人課金を発生させない。新しい課金リソースを勝手に作らない。
+- FEはFirebase ID tokenをAuthorization: Bearerで送る案。BEはFirebase Admin等で検証する。サービスアカウント秘密鍵をGitHubへ置かず、Cloud Runサービスアカウント等を使う。既存コードを確認してから実装を確定。
+- APIはHTTPS JSON。既存FEのWebSocket/投稿UIは無理に流用せず、必要な認証部を確認してHTTP API中心へ移行。
+- secretsはローカル/ホスティング環境変数で管理し、.envはコミットしない。
+
+## 7. DB案
+users: firebase_uid (PK), email, display_name, created_at
+products: id (PK), seller_uid, title, description, category, brand (nullable), condition (like_new/good/fair), price_yen, image_url (nullable), status (available/sold), created_at, updated_at
+purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購入時点価格)
+
+購入はDBトランザクション内でavailableを確認し、purchases作成とproductsをsoldに更新する。出品者自身による購入、二重購入を防ぐ。カード情報は保存しない。
+
+## 8. API案
+- GET /health
+- GET /api/v1/products
+- GET /api/v1/products/{product_id}
+- POST /api/v1/products (認証必須)
+- POST /api/v1/products/{product_id}/purchase (認証必須、模擬購入)
+- GET /api/v1/me
+- GET /api/v1/me/purchases (余裕があれば)
+- POST /api/v1/ml/price-estimate
+- GET /api/v1/ml/similar-products?product_id=...
+
+FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は実装前にFE/BEで合意する。
+
+## 9. デモ・品質
+認証→出品→一覧/詳細→価格目安/類似商品→模擬購入をデモできること。架空ユーザー・商品だけを使う。CORSは実際のVercel originに限定。Cloud Run本番でローカル専用DBホスト名 db を使わない。追加機能より必須機能の安定動作を優先する。
+
+## 10. 未決事項
+1. Gemini支給キー、料金負担/上限、AIコースでの必須度。
+2. UTTC管理Cloud SQLインスタンスの再利用可否と費用。
+3. Amazon小サンプルの取得手段/利用条件。必要なら自前データへ。
+4. Firebase ID tokenのCloud Run Python検証方法/権限。
+5. Vercelがデプロイしているブランチ、Root Directory、production URL。
+決定したらdocs/PROGRESS.mdを更新し、推測を決定済みにしない。
