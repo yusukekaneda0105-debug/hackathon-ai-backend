@@ -22,3 +22,8 @@
 - GCPの既存Cloud Run/Cloud SQL資源と費用負担。個人課金なしを確認。
 - Gemini APIの支給有無、料金負担、要件上の扱い。
 - 商品価格付きデータの小さいサンプルと利用条件。
+
+## 作業ブランチ（2026-12-03、未マージ）
+- BE: feat/api-skeleton に FastAPI health endpoint、Dockerfile、依存関係、環境変数例を追加。ローカル実行/Cloud Runデプロイは未確認。
+- FE: feat/marketplace-shell にサンプル商品一覧、検索/カテゴリ絞り込み、商品詳細モーダルのUIを追加。API/認証/購入との接続は未実装。ビルド未確認。
+- どちらもmainにマージしておらず、デプロイもしていない。最初にローカルでbranchを確認し、未コミット変更を保持したままレビュー/ビルドすること。
