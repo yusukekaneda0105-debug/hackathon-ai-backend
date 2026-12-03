@@ -8,6 +8,7 @@
 - 教師あり: 中古価格目安の予測。
 - 教師なし: 商品類似グループのクラスタリング。
 - フォーム締切: 12/9(水) 23:59 JST。
+- Cloud Run、Cloud SQL、Gemini APIの利用は必須。Google Cloud/Geminiの費用はUTTC管理プロジェクト・請求先で負担し、個人負担を発生させない。
 - 詳細仕様はAGENTS.md、docs/PROJECT_SPEC.md、docs/WORK_PLAN.mdを参照。
 
 ## GitHubで確認した状態
@@ -19,8 +20,8 @@
 ## 次に確認
 - VS Codeで開くFE/BEフォルダとローカルGit状態。
 - Vercel production URL、連携ブランチ、Root Directory、Build status。
-- GCPの既存Cloud Run/Cloud SQL資源と費用負担。個人課金なしを確認。
-- Gemini APIの支給有無、料金負担、要件上の扱い。
+- UTTC管理GCPプロジェクトの権限/請求先連携、既存Cloud Run/Cloud SQLの有無を確認。必須のため不足資源はUTTC負担内で用意する。
+- Gemini API利用は必須。UTTC支給キーまたはUTTC管理Vertex AI認証とクォータを確認。個人キー/個人課金は使わない。
 - 商品価格付きデータの小さいサンプルと利用条件。
 
 ## 作業ブランチ（2026-12-03、未マージ）
