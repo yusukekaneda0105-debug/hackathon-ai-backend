@@ -79,6 +79,8 @@ purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購
 
 FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は実装前にFE/BEで合意する。
 
+フロントエンド連携時の入出力、認証、エラー例は [API 契約書](API_CONTRACT.md) を参照。
+
 ### 商品・模擬購入 API の実装契約
 
 - 一覧は新しい出品順（ID の降順）の JSON 配列。売り切れも `status: "sold"` で返す。`limit` は 1〜100（既定 50）、`offset` は 0 以上（既定 0）。

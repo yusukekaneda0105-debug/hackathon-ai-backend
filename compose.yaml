@@ -29,7 +29,7 @@ services:
       MYSQL_USER: ${MYSQL_USER:-marketplace}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in .env}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      CORS_ORIGINS: ${CORS_ORIGINS-http://localhost:5173}
     ports:
       - "127.0.0.1:8081:8080"
     depends_on:

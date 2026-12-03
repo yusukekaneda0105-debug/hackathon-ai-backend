@@ -3,6 +3,7 @@
 UTTC AIコースの個人開発プロジェクトです。合意済みの設計と作業計画は次を参照してください。
 
 - [Project specification](docs/PROJECT_SPEC.md)
+- [商品・機械学習 API 契約](docs/API_CONTRACT.md)
 - [Current progress](docs/PROGRESS.md)
 - [Work plan](docs/WORK_PLAN.md)
 - [Agent handoff prompts](docs/AGENT_HANDOFF.md)
@@ -14,7 +15,32 @@ UTTC AIコースの個人開発プロジェクトです。合意済みの設計�
 3. `docker compose up --build -d` を実行します。MySQL 8.4 が接続を受け付けるようになると、API コンテナが Alembic でテーブルを作成してから起動します。
 4. `docker compose ps` で状態を確認し、ブラウザで [API の操作画面](http://localhost:8081/docs) を開きます。起動の詳細は `docker compose logs api` で確認できます。
 
-API は `localhost:8081`、MySQL は `127.0.0.1:33307` から利用できます。停止は `docker compose stop` です。MySQL のデータは Docker のボリュームに残ります。
+API のベース URL は `http://localhost:8081` です。Compose はホストの `127.0.0.1:8081` を API コンテナの `8080` に、`127.0.0.1:33307` を MySQL コンテナの `3306` に転送します。API コンテナからは `db:3306` に接続します。停止は `docker compose stop` です。MySQL のデータは Docker のボリュームに残ります。
+
+## CORS の設定
+
+ローカルの Vite を `http://localhost:5173` で開く場合は、バックエンドの `.env` に以下を設定します。ブラウザで開く URL が `http://127.0.0.1:5173` や別ポートの場合は、そのオリジンも明示的に追加してください。
+
+```dotenv
+CORS_ORIGINS=http://localhost:5173
+```
+
+後で Vercel プレビューから呼ぶ場合は、ブラウザで実際に開くプレビュー URL のオリジン（スキーム、ホスト、必要ならポート）を、バックエンドの `CORS_ORIGINS` に設定します。例のホスト名は実際の URL に置き換えてください。複数指定はカンマ区切りです。パス、末尾のスラッシュ、ワイルドカードは使いません。空の値はクロスオリジンを許可しない設定です。 [Vercel のプレビュー URL](https://vercel.com/docs/deployments/generated-urls)
+
+```dotenv
+CORS_ORIGINS=https://example-branch-preview.vercel.app,https://example-marketplace.vercel.app
+```
+
+ローカルで設定を変えたら `docker compose up -d api` で反映します。フロントエンドが呼ぶ API のベース URL は、ローカルでは `http://localhost:8081`、プレビューからは公開後の Cloud Run の HTTPS URL です。許可するメソッドは `GET` と `POST` です。ブラウザが事前に送る `OPTIONS` は FastAPI が処理し、`Authorization` と `Content-Type` を許可します。
+
+```sh
+curl -i -X OPTIONS http://localhost:8081/api/v1/products \
+  -H 'Origin: http://localhost:5173' \
+  -H 'Access-Control-Request-Method: POST' \
+  -H 'Access-Control-Request-Headers: authorization,content-type'
+```
+
+許可済みのオリジンでは `200` と、そのオリジンを値に持つ `Access-Control-Allow-Origin` が返ります。
 
 ## 動作確認
 
@@ -93,6 +119,34 @@ curl -sS 'http://localhost:8081/api/v1/ml/similar-products?product_id=1'
 
 両モデルは同梱 CSV から各 API プロセスの初回利用時に学習し、以降はメモリ上で再利用します。評価コマンドも同じ学習処理を使います。CSV は評価と学習のためにあり、起動時に商品 DB へ投入されません。Gemini 連携は Vertex AI の利用設定が整うまで保留します。
 
-## デプロイ
+## Cloud Run / Cloud SQL の準備
 
-本番の想定は UTTC 管理の Cloud Run と Cloud SQL（MySQL）です。`compose.yaml` はローカル用です。本番でマイグレーションを適用する手順は、既存の Cloud SQL への接続方法が決まった時点で整備します。
+対象は UTTC 管理のプロジェクトです。Cloud Run のコンテナは Dockerfile の既定コマンドで起動します。Cloud Run が渡す `PORT` を使い、未指定なら `8080` で待ち受けます。 [Cloud Run のコンテナ要件](https://docs.cloud.google.com/run/docs/container-contract)
+
+```sh
+exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8080}"
+```
+
+以下は Cloud Run の組み込み Cloud SQL 接続を使う場合の設定です。接続先インスタンスを Cloud Run 側に関連付けると、インスタンス接続名に対応するソケットが使えます。既存インスタンスの IP 構成・証明書モードに応じて、UTTC 管理者が接続方法と実行環境を確定してください。 [Cloud Run から Cloud SQL MySQL への接続](https://docs.cloud.google.com/sql/docs/mysql/connect-run)
+
+| 環境変数 | 設定する内容 |
+| --- | --- |
+| `PORT` | Cloud Run が注入する HTTP ポート。通常は `8080` |
+| `MYSQL_UNIX_SOCKET` | `/cloudsql/PROJECT_ID:REGION:INSTANCE_NAME`。指定時は下記の TCP 設定を使わない |
+| `MYSQL_HOST` / `MYSQL_PORT` | TCP 接続方式を採用する場合のみ接続先を指定。Compose は `db` / `3306` を設定 |
+| `MYSQL_DATABASE` | 利用を承認された MySQL データベース名 |
+| `MYSQL_USER` | アプリ用の MySQL ユーザー名 |
+| `MYSQL_PASSWORD` | Secret Manager のシークレットを環境変数に割り当てる |
+| `FIREBASE_PROJECT_ID` | フロントエンドの Firebase Authentication と同じプロジェクト ID |
+| `CORS_ORIGINS` | 許可する Vercel などのブラウザオリジン |
+
+`MYSQL_ROOT_PASSWORD` は Compose がローカルの MySQL を初期化するための値です。本番 API にはアプリ用ユーザーの認証情報を渡します。 [Cloud Run のシークレット設定](https://docs.cloud.google.com/run/docs/configuring/services/secrets)
+
+### GCP 側で残る作業
+
+1. UTTC が管理するプロジェクト、既存の Cloud Run / Cloud SQL の利用可否、担当者、課金の負担先を確認します。
+2. Cloud SQL Admin API の有効化状況を確認し、選んだ接続方式を Cloud Run に設定します。実行サービスアカウントには `roles/cloudsql.client` と、利用するシークレットの読み取り権限が必要です。MySQL 側でアプリ用の DB と権限を確認します。 [Cloud SQL の接続設定](https://docs.cloud.google.com/sql/docs/mysql/connect-run) · [シークレットの権限](https://docs.cloud.google.com/run/docs/configuring/services/secrets)
+3. 承認された接続先で、権限を持つ担当者が API 公開前に `alembic upgrade head` を一度適用します。ローカル Compose は起動時に適用し、Cloud Run 用イメージの既定コマンドは Uvicorn の起動だけを担当します。
+4. ブラウザから直接アクセスできる Cloud Run の公開設定か、承認済みの中継方式かを決めます。設定後、公開 URL の `/health` に加え、DB を使う商品一覧と、実際の Firebase ID トークンを使う操作を確認します。Firebase の公開鍵取得には Google への HTTPS 接続が必要です。
+
+費用が発生しうる項目は、Cloud Run のリクエスト・CPU・メモリ・ネットワーク使用量、Cloud SQL のインスタンス・ストレージ・バックアップ、必要に応じたイメージのビルドと保管、シークレット管理です。料金や無料枠は UTTC 管理者が構成に合わせて確認します。 [Cloud Run](https://cloud.google.com/run/pricing) · [Cloud SQL](https://cloud.google.com/sql/pricing) · [Cloud Build](https://cloud.google.com/build/pricing) · [Artifact Registry](https://cloud.google.com/artifact-registry/pricing) · [Secret Manager](https://cloud.google.com/secret-manager/pricing)
