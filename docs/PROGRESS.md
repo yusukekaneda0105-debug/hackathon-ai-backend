@@ -35,3 +35,5 @@
 - npm install時に依存パッケージ脆弱性の監査表示あり。npm audit fix --forceは未実行。
 
 - FE branch feat/marketplace-shell: ユーザーが 2026-12-03 に npm run build を実行し、TypeScript/Vite production build 成功（31 modules, exit success）。Lintは未確認。
+
+- FE branch feat/marketplace-shell: ユーザーが 2026-12-03 に npm run lint を実行。全体では 103 errors / 13 warnings で失敗。報告された対象は旧feed/tweet/editor/upload/Firebase/WebSocketコード。新しい src/App.tsx / src/main.tsx は出力に含まれていない。旧コード全体のlint修正はMVP必須ではなく、現在は機能実装優先。
