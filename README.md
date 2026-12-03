@@ -75,35 +75,52 @@ docker compose exec api alembic current
 
 ## 機械学習
 
-### データ
+### データと前処理
 
-[reference_products.csv](app/ml/reference_products.csv) はこのプロジェクト用に手作業で作成した架空データです。教科書・参考書、電卓・文具、PC 周辺機器、実験・製図用品の4カテゴリに各5商品あり、各商品に3段階の状態と想定価格を設定しました。20商品・60件のうち、学習用は16商品・48件、評価用は4商品・12件です。同じ商品の別状態が学習用と評価用にまたがらないよう、商品単位で分けています。外部データのダウンロードや外部サービスのキーは不要です。価格は手入力の想定値なので、評価結果が示すのはこの架空データ上の傾向です。
+[reference_products.csv](app/ml/reference_products.csv) はこのプロジェクト用に手作業で作成した架空データです。教科書・参考書、電卓・文具、PC 周辺機器、実験・製図用品の4カテゴリに各5商品があり、各商品を3段階の状態と想定価格に展開しています。商品単位で学習用16商品・48件と、前回と同じ評価用4商品・12件に分離しました。価格ラベルは想定値で、実取引から収集した価格は0件です。
+
+カリキュラムで挙がった公開データも検討しました。Amazon Reviews 2023 はメタデータのサンプルを閲覧できますが、米ドル建ての掲載価格で、日本円の中古価格や本アプリの状態区分は得られません。MerRec は価格と状態の列がありますが、米国向けのデータで公開全体は大規模です。Kaggle の eCommerce behavior data はストアでの行動履歴で、今回必要な日本の中古価格・商品の状態と対応する小さなサンプルは確認できませんでした。いずれも学習・評価には使っていません。 [Amazon Reviews 2023](https://amazon-reviews-2023.github.io/) · [MerRec](https://huggingface.co/datasets/mercari-us/merrec) · [Kaggle eCommerce behavior data](https://www.kaggle.com/datasets/mkechinov/ecommerce-behavior-data-from-multi-category-store)
+
+商品名、カテゴリ、ブランドは Unicode の表記、英字の大文字・小文字、余分な空白をそろえます。`教科書` と `参考書` のような一部のカテゴリ表記は同じ値にまとめます。商品名を2〜3文字の並びに分けて TF-IDF にし、カテゴリ・ブランド・状態は値ごとの0/1の列に変換します。
 
 ### 教師あり学習 — 中古価格の目安
 
-商品名を2〜3文字の並びに分け、TF-IDF で数値化します。カテゴリ・ブランド・状態は、それぞれの値を表す0/1の列に変換します。この入力から Ridge 回帰で想定価格（円）を学習します。希望価格は入力に含めません。[Ridge 回帰の資料](https://scikit-learn.org/1.8/modules/generated/sklearn.linear_model.Ridge.html)
+旧 Ridge 回帰（円をそのまま学習）、対数 Ridge 回帰（`log(1+価格)` を学習し円に戻す）、カテゴリ・状態別の中央値を比較しました。未知の組み合わせの中央値は学習データ全体の中央値です。両回帰の特徴量は同じで、希望価格は入力に含めません。学習用16商品を `GroupKFold` で4分割し、各モデルと中央値に同じ分割を適用します。特徴量の変換も各分割の学習側だけで合わせます。回帰モデルは学習側の交差検証 MAE で選び、全48件で再学習します。評価用12件は、前回との比較用に同じ分割を再利用しています。 [Ridge 回帰](https://scikit-learn.org/1.8/modules/generated/sklearn.linear_model.Ridge.html)
 
-評価用の12件で MAE（平均で何円のずれが出るか）と RMSE（大きなずれを重く見る指標）を計算します。学習データのカテゴリ・状態別中央値を返す方法とも比較します。表示する価格帯は、学習用16商品を商品単位で4分割して順に検証したときの絶対誤差の90パーセンタイルを、予測値の上下に足し引きしています。価格帯は参考値です。
+| 方法 | 学習側の交差検証 MAE | 評価 MAE（12件） | 評価 RMSE（12件） |
+| --- | ---: | ---: | ---: |
+| 旧 Ridge | 794.3円 | 445.8円 | 499.6円 |
+| 対数 Ridge（採用） | 748.0円 | 372.6円 | 489.3円 |
+| カテゴリ・状態別中央値 | 952.1円 | 290.0円 | 456.9円 |
+
+対数 Ridge は架空データの今回の分割で旧 Ridge より誤差が小さくなりました。評価用12件では中央値が最良です。学習側の交差検証で選んだモデルが、評価側でも中央値を超える結果にはなりませんでした。価格帯は交差検証での絶対誤差の90パーセンタイルを予測値の上下に足し引きします。今回の幅は片側1,515円で、12件が価格帯に入りました。小さな架空データを使った結果なので、実取引への精度や価格帯の保証はできません。
 
 ### 教師なし学習 — 類似商品のグループ
 
-商品名・カテゴリ・ブランド・状態に価格を加え、K-means で4グループに分けます。価格は `log(1 + 価格)` にしてから、平均0・標準偏差1にそろえます。価格とカテゴリは入力特徴量として使い、クラスタの正解ラベルは与えません。クラスタ数はデモ用に4に固定しました。学習用と評価用それぞれで、グループのまとまりを表すシルエット係数と、グループごとの件数を確認します。この係数は、ユーザーが推薦を有用と感じるかを測るものではありません。[K-means の資料](https://scikit-learn.org/1.8/modules/generated/sklearn.cluster.KMeans.html)
+商品名・カテゴリ・ブランド・状態に、`log(1+価格)` を平均0・標準偏差1にそろえた特徴量を加えます。旧版は全特徴を重み1で使います。新版は商品名とカテゴリを1.0、ブランドと状態を0.4、価格を0.5にし、価格差や同一ブランドだけで類似度が決まる影響を抑えます。K-means の学習に正解クラスタは与えません。新版は `k=3,4,5` を学習データで比較し、最良の学習シルエット係数との差が0.01以内で最小の `k` を選びます。 [K-means](https://scikit-learn.org/1.8/modules/generated/sklearn.cluster.KMeans.html)
 
-実際の推薦では、販売中の新しい出品200件までを候補として、同じグループの商品を特徴量の距離が近い順に返します。同じグループに候補がいない場合や未知のカテゴリでは、同じカテゴリで価格が近い商品を返します。候補がなければ空の配列を返します。
+| 特徴量とクラスタ数 | 学習シルエット | 評価シルエット | 評価で使われたクラスタの件数 |
+| --- | ---: | ---: | --- |
+| 旧・4 | 0.202 | 0.193 | 3・3・3・3 |
+| 新・3 | 0.238 | 0.446 | 3・3・6 |
+| 新・4（採用） | 0.319 | 0.637 | 3・3・3・3 |
+| 新・5 | 0.325 | 0.637 | 3・3・3・3（1グループは割当なし） |
 
-### 評価の再現と API の確認
+シルエット係数は、それぞれの特徴空間でクラスタがどの程度離れているかを表します。新版はカテゴリを相対的に重く扱い、評価例も4カテゴリ各1商品なので、数値の差から推薦の有用性は判断できません。
 
-Docker 上の scikit-learn 1.8.0 での実測結果です。
+評価用の各商品（状態 `good`）を、学習用の状態 `good` の16商品に照合した例です。明らかに関連する候補と、カテゴリが同じでも目的が異なる候補の両方が見つかりました。最上位のカテゴリ一致は旧版と新版ともに4件中4件です。
 
-| 確認項目 | 結果 |
-| --- | --- |
-| 価格予測の MAE / RMSE（評価12件） | 445.8円 / 499.6円 |
-| カテゴリ・状態別中央値の MAE（同じ評価12件） | 290.0円 |
-| 価格帯の幅と、評価価格が価格帯に入った件数 | 予測値の上下1,550円、12件中12件 |
-| クラスタリングのシルエット係数 | 学習48件で0.202、評価12件で0.193 |
-| クラスタごとの件数（クラスタID 0〜3 の順） | 学習10・14・12・12件、評価3・3・3・3件 |
+| 評価対象（架空） | 新版の最上位候補 | 解釈 |
+| --- | --- | --- |
+| 統計モード付き関数電卓 | 関数電卓 | 関数電卓同士 |
+| USB-C HDMI 変換アダプター | USB-C 7ポートハブ | 接続方式は近い。HDMI 対応は商品仕様の確認が必要 |
+| 統計学入門 | プログラミング入門 Python | 教科書カテゴリは一致。学ぶ内容は異なる |
 
-今回の架空データでは、カテゴリ・状態別中央値のほうが平均誤差は小さくなりました。価格帯に12件すべてが入った結果も、今後の出品に対する保証にはなりません。実際の中古価格の予測精度や推薦の有用性は、実データでの確認が必要です。
+実際の API では、販売中の新しい出品200件までから、同じグループで特徴量の距離が近い商品を返します。同じグループに候補がいない場合や未知のカテゴリでは、同じカテゴリで価格が近い商品を返します。候補がなければ空の配列です。実際の中古価格の精度とユーザーにとっての推薦の有用性は未確認です。
+
+### 再現と API 確認
+
+上記は Docker 上の scikit-learn 1.8.0 で計測した結果です。
 
 ```sh
 docker compose up --build -d
@@ -114,39 +131,8 @@ curl -sS http://localhost:8081/api/v1/ml/price-estimate \
 curl -sS 'http://localhost:8081/api/v1/ml/similar-products?product_id=1'
 ```
 
-- 価格目安は `estimated_price_yen`、`range_low_yen`、`range_high_yen`、`model_version`、`category_seen` を返します。価格は整数の円です。学習データにないカテゴリは `category_seen: false` で識別できます。
-- 類似商品は `product_id`、`method`、`model_version`、`items` を返します。`method` は `cluster`（学習済みグループ）、`category_fallback`（同じカテゴリで価格が近い順）、`none`（候補なし）です。例の `1` は登録した商品の ID に置き換えます。存在しない商品は `404` です。
-
-両モデルは同梱 CSV から各 API プロセスの初回利用時に学習し、以降はメモリ上で再利用します。評価コマンドも同じ学習処理を使います。CSV は評価と学習のためにあり、起動時に商品 DB へ投入されません。Gemini 連携は Vertex AI の利用設定が整うまで保留します。
+類似商品の例の `1` は登録済みの商品 ID に置き換えます。両モデルは同梱 CSV から各 API プロセスの初回利用時に学習し、メモリ上で再利用します。CSV は DB に自動投入されません。API の応答は [API 契約書](docs/API_CONTRACT.md) に記載しています。Gemini 連携は Vertex AI の利用設定が整うまで保留します。
 
 ## Cloud Run / Cloud SQL の準備
 
-対象は UTTC 管理のプロジェクトです。Cloud Run のコンテナは Dockerfile の既定コマンドで起動します。Cloud Run が渡す `PORT` を使い、未指定なら `8080` で待ち受けます。 [Cloud Run のコンテナ要件](https://docs.cloud.google.com/run/docs/container-contract)
-
-```sh
-exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8080}"
-```
-
-以下は Cloud Run の組み込み Cloud SQL 接続を使う場合の設定です。接続先インスタンスを Cloud Run 側に関連付けると、インスタンス接続名に対応するソケットが使えます。既存インスタンスの IP 構成・証明書モードに応じて、UTTC 管理者が接続方法と実行環境を確定してください。 [Cloud Run から Cloud SQL MySQL への接続](https://docs.cloud.google.com/sql/docs/mysql/connect-run)
-
-| 環境変数 | 設定する内容 |
-| --- | --- |
-| `PORT` | Cloud Run が注入する HTTP ポート。通常は `8080` |
-| `MYSQL_UNIX_SOCKET` | `/cloudsql/PROJECT_ID:REGION:INSTANCE_NAME`。指定時は下記の TCP 設定を使わない |
-| `MYSQL_HOST` / `MYSQL_PORT` | TCP 接続方式を採用する場合のみ接続先を指定。Compose は `db` / `3306` を設定 |
-| `MYSQL_DATABASE` | 利用を承認された MySQL データベース名 |
-| `MYSQL_USER` | アプリ用の MySQL ユーザー名 |
-| `MYSQL_PASSWORD` | Secret Manager のシークレットを環境変数に割り当てる |
-| `FIREBASE_PROJECT_ID` | フロントエンドの Firebase Authentication と同じプロジェクト ID |
-| `CORS_ORIGINS` | 許可する Vercel などのブラウザオリジン |
-
-`MYSQL_ROOT_PASSWORD` は Compose がローカルの MySQL を初期化するための値です。本番 API にはアプリ用ユーザーの認証情報を渡します。 [Cloud Run のシークレット設定](https://docs.cloud.google.com/run/docs/configuring/services/secrets)
-
-### GCP 側で残る作業
-
-1. UTTC が管理するプロジェクト、既存の Cloud Run / Cloud SQL の利用可否、担当者、課金の負担先を確認します。
-2. Cloud SQL Admin API の有効化状況を確認し、選んだ接続方式を Cloud Run に設定します。実行サービスアカウントには `roles/cloudsql.client` と、利用するシークレットの読み取り権限が必要です。MySQL 側でアプリ用の DB と権限を確認します。 [Cloud SQL の接続設定](https://docs.cloud.google.com/sql/docs/mysql/connect-run) · [シークレットの権限](https://docs.cloud.google.com/run/docs/configuring/services/secrets)
-3. 承認された接続先で、権限を持つ担当者が API 公開前に `alembic upgrade head` を一度適用します。ローカル Compose は起動時に適用し、Cloud Run 用イメージの既定コマンドは Uvicorn の起動だけを担当します。
-4. ブラウザから直接アクセスできる Cloud Run の公開設定か、承認済みの中継方式かを決めます。設定後、公開 URL の `/health` に加え、DB を使う商品一覧と、実際の Firebase ID トークンを使う操作を確認します。Firebase の公開鍵取得には Google への HTTPS 接続が必要です。
-
-費用が発生しうる項目は、Cloud Run のリクエスト・CPU・メモリ・ネットワーク使用量、Cloud SQL のインスタンス・ストレージ・バックアップ、必要に応じたイメージのビルドと保管、シークレット管理です。料金や無料枠は UTTC 管理者が構成に合わせて確認します。 [Cloud Run](https://cloud.google.com/run/pricing) · [Cloud SQL](https://cloud.google.com/sql/pricing) · [Cloud Build](https://cloud.google.com/build/pricing) · [Artifact Registry](https://cloud.google.com/artifact-registry/pricing) · [Secret Manager](https://cloud.google.com/secret-manager/pricing)
+[Cloud Run・Cloud SQL 設定手順](docs/CLOUD_RUN_SETUP.md) に、既存の `marketplace` の接続値、アクセス範囲を分けた MySQL ユーザー、Secret Manager、Alembic Job、Cloud Run サービス、Vercel Preview の手順をまとめています。ローカル Compose は起動時にマイグレーションを行い、Cloud Run サービスは Dockerfile の既定で `0.0.0.0:${PORT:-8080}` に API を起動します。GCP 上のマイグレーションはサービス公開前に専用 Job で実行します。

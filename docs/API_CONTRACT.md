@@ -102,10 +102,10 @@
 
 ```json
 {
-  "estimated_price_yen": 1785,
-  "range_low_yen": 235,
-  "range_high_yen": 3335,
-  "model_version": "ridge-reference-v1",
+  "estimated_price_yen": 1740,
+  "range_low_yen": 225,
+  "range_high_yen": 3255,
+  "model_version": "log-ridge-reference-v2",
   "category_seen": true
 }
 ```
@@ -118,7 +118,7 @@
 
 | `method` | 並び順と `model_version` |
 | --- | --- |
-| `cluster` | 同じクラスタの商品を特徴量の距離が近い順に返す。現行版は `kmeans-reference-v1` |
+| `cluster` | 同じクラスタの商品を特徴量の距離が近い順に返す。現行版は `kmeans-weighted-reference-v2` |
 | `category_fallback` | 同じカテゴリの商品を価格が近い順に返す。`model_version` は `null` |
 | `none` | 候補なし。`items` は `[]`、`model_version` は `null` |
 

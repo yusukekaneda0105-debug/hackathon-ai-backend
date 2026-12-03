@@ -4,16 +4,15 @@ from typing import Annotated, Literal
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sklearn.metrics.pairwise import euclidean_distances
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from app.ml.models import (
     CLUSTER_MODEL_VERSION,
-    PRICE_MODEL_VERSION,
     cluster_model,
     listing,
     price_model,
+    same_cluster_distances,
 )
 from app.models import Product
 from app.products import MYSQL_INT_MAX, Condition, ProductResponse, Session
@@ -49,7 +48,7 @@ class SimilarProducts(BaseModel):
 @router.post("/price-estimate", response_model=PriceEstimate)
 def estimate_price(body: PriceInput):
     try:
-        model, margin, categories = price_model()
+        model, margin, categories, version = price_model()
     except FileNotFoundError as exc:
         raise HTTPException(503, "Price model training data is unavailable") from exc
 
@@ -60,7 +59,7 @@ def estimate_price(body: PriceInput):
         estimated_price_yen=estimate,
         range_low_yen=max(1, estimate - margin),
         range_high_yen=estimate + margin,
-        model_version=PRICE_MODEL_VERSION,
+        model_version=version,
         category_seen=product.category in categories,
     )
 
@@ -77,13 +76,9 @@ def rank_similar(product: Product, candidates: list[Product], limit: int) -> Sim
         model, categories = None, frozenset()
 
     if model is not None and target.category in categories:
-        features = model["features"].transform(np.asarray(listings, dtype=object))
-        groups = model["clusters"].predict(features)
-        distances = euclidean_distances(features[:1], features[1:])[0]
         peers = [
-            (distance, item.id, item)
-            for distance, group, item in zip(distances, groups[1:], candidates, strict=True)
-            if group == groups[0]
+            (distance, candidates[index].id, candidates[index])
+            for index, distance in same_cluster_distances(model, target, others).items()
         ]
         if peers:
             matches = [item for _, _, item in sorted(peers)[:limit]]
