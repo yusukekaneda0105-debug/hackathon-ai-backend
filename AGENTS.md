@@ -11,3 +11,5 @@ Read docs/PROJECT_SPEC.md, docs/PROGRESS.md, and docs/WORK_PLAN.md before editin
 - Finish required features and deployment before optional features.
 - Keep the FE/BE contract synchronized with docs/PROJECT_SPEC.md.
 - On completion, report changed files, behavior, verification performed, remaining issues, and branch/commit. Do not claim a feature works unless it was demonstrated.
+
+5. `docs/NEXT_IMPLEMENTATION.md` — next backend/frontend task prompts and coordination plan.
