@@ -54,8 +54,8 @@ AIコースの技術スタック上、Gemini APIの利用は必須要件とし�
 
 ## 6. 認証・構成
 - FE: 既存のReact + TypeScript + Vite repo、Firebase Authの再利用可否を確認、Vercel。
-- BE: Python + FastAPI、Cloud Run。
-- DB: Cloud SQL MySQL。UTTC管理プロジェクト内の既存資源を確認し、個人課金を発生させない。新しい課金リソースを勝手に作らない。
+- BE: Python + FastAPI、Cloud Run（必須）。UTTC管理プロジェクトと請求先で運用する。
+- DB: Cloud SQL MySQL（必須）。まずUTTC管理プロジェクト内の既存資源を再利用し、無ければUTTC負担のプロジェクト内に構築する。個人課金になるリソースは作成しない。
 - FEはFirebase ID tokenをAuthorization: Bearerで送る案。BEはFirebase Admin等で検証する。サービスアカウント秘密鍵をGitHubへ置かず、Cloud Runサービスアカウント等を使う。既存コードを確認してから実装を確定。
 - APIはHTTPS JSON。既存FEのWebSocket/投稿UIは無理に流用せず、必要な認証部を確認してHTTP API中心へ移行。
 - secretsはローカル/ホスティング環境変数で管理し、.envはコミットしない。
