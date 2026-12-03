@@ -93,8 +93,8 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 - 発表: 課題→利用者→一連の操作→2つのMLの仕組みと限界→デプロイ構成の順で説明する。実際に動くデモを中心にし、過大な性能主張をしない。
 
 ## 12. 未決事項
-1. Gemini支給キー、料金負担/上限、AIコースでの必須度。
-2. UTTC管理Cloud SQLインスタンスの再利用可否と費用。
+1. Gemini支給キーまたはUTTC管理Vertex AI認証、利用枠、UTTC請求先の確認（Gemini利用自体は必須）。
+2. UTTC管理GCPプロジェクトの権限/請求先連携と既存Cloud Run/Cloud SQL資源の確認（利用自体は必須。不足資源はUTTC負担で用意）。
 3. Amazon小サンプルの取得手段/利用条件。必要なら自前データへ。
 4. Firebase ID tokenのCloud Run Python検証方法/権限。
 5. Vercelがデプロイしているブランチ、Root Directory、production URL。
