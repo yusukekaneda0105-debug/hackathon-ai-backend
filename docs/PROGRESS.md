@@ -27,3 +27,9 @@
 - BE: feat/api-skeleton に FastAPI health endpoint、Dockerfile、依存関係、環境変数例を追加。ローカル実行/Cloud Runデプロイは未確認。
 - FE: feat/marketplace-shell にサンプル商品一覧、検索/カテゴリ絞り込み、商品詳細モーダルのUIを追加。API/認証/購入との接続は未実装。ビルド未確認。
 - どちらもmainにマージしておらず、デプロイもしていない。最初にローカルでbranchを確認し、未コミット変更を保持したままレビュー/ビルドすること。
+
+## ローカル起動確認（2026-12-03）
+- FE: ユーザーが npm install と npm run dev を実行し、Viteが http://localhost:5173 で起動、画面表示を確認。
+- BE branch feat/api-skeleton: ユーザーが Docker build に成功し、コンテナ内でUvicornが8080番ポート起動。GET /healthで {"status":"ok"} の表示を確認。
+- 確認範囲はローカルのみ。Cloud Run/Vercel公開、DB接続、FE→BE接続は未確認。
+- npm install時に依存パッケージ脆弱性の監査表示あり。npm audit fix --forceは未実行。
