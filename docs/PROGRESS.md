@@ -33,3 +33,5 @@
 - BE branch feat/api-skeleton: ユーザーが Docker build に成功し、コンテナ内でUvicornが8080番ポート起動。GET /healthで {"status":"ok"} の表示を確認。
 - 確認範囲はローカルのみ。Cloud Run/Vercel公開、DB接続、FE→BE接続は未確認。
 - npm install時に依存パッケージ脆弱性の監査表示あり。npm audit fix --forceは未実行。
+
+- FE branch feat/marketplace-shell: ユーザーが 2026-12-03 に npm run build を実行し、TypeScript/Vite production build 成功（31 modules, exit success）。Lintは未確認。
