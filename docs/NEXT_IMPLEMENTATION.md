@@ -21,5 +21,5 @@ Copy/paste task:
 ## Coordination after these tasks
 1. Codex owns backend files and database/API contract. Claude Code owns frontend auth/UI files. Do not edit overlapping files.
 2. When BE-02 is ready, review the routes and schemas against PROJECT_SPEC.md, then give Claude a separate FE-03 task to connect product listing, creation, purchase, price estimate, and similar products.
-3. Keep Cloud SQL, Cloud Run and Vercel configuration unchanged until the local FE→API→DB path works and the cost-covered UTTC project resources are confirmed.
+3. Cloud Run, Cloud SQL, Vercel, and Gemini integration are mandatory for submission. Keep cloud settings unchanged during this local implementation task; after the local FE→API→DB path works, deploy using the confirmed UTTC-managed project, credentials, and billing.
 4. Keep the sample seed catalog separate from the ML training dataset; document each source and its limitations.
