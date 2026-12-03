@@ -2,11 +2,12 @@
 
 Read docs/PROJECT_SPEC.md, docs/PROGRESS.md, and docs/WORK_PLAN.md before editing.
 
-- This is a solo UTTC AI-course project. Follow the agreed React + Python + Gemini API (organizer-provided key only), Vercel + Cloud Run + Cloud SQL stack.
+- This is a solo UTTC AI-course project. React + Python, Gemini API, Vercel, Cloud Run, and Cloud SQL are mandatory. Use UTTC-managed credentials, project, and billing for Google services.
 - Keep main deployable. Use one focused branch per task: feat/<task> or fix/<task>. Do not edit the same files as another agent concurrently.
 - Inspect existing code before changing it. Prefer small, beginner-explainable changes; do not replace the app or framework without updating the spec.
 - Never commit .env, credentials, service-account JSON, Firebase private keys, or real user data. Use placeholders in .env.example.
-- Never use personal billing/API keys. Use Gemini only after confirming the organizer-provided key and its covered quota. Core flows must still work if Gemini is unavailable.
+- Never use personal billing or API keys. Gemini API integration is mandatory for submission; use only UTTC-provided credentials or UTTC-managed Vertex AI access billed to UTTC. If access/quota is missing, stop and report the blocker; do not omit the integration or claim completion. Keep marketplace basics usable during a temporary Gemini outage.
+- Cloud Run and Cloud SQL are mandatory deployment targets. Reuse UTTC-managed resources where possible; if needed, create resources only in the approved UTTC project after verifying billing and permissions. Never create personal-billed resources.
 - Purchases are simulated. Never collect card details or call a payment provider.
 - Finish required features and deployment before optional features.
 - Keep the FE/BE contract synchronized with docs/PROJECT_SPEC.md.
