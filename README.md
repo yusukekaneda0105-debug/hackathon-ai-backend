@@ -6,6 +6,7 @@ UTTC AIコースの個人開発プロジェクトです。合意済みの設計�
 - [商品・機械学習 API 契約](docs/API_CONTRACT.md)
 - [Current progress](docs/PROGRESS.md)
 - [Work plan](docs/WORK_PLAN.md)
+- [Gemini / Vertex AI setup](docs/GEMINI_SETUP.md)
 - [Agent handoff prompts](docs/AGENT_HANDOFF.md)
 
 ## ローカル起動
@@ -131,7 +132,7 @@ curl -sS http://localhost:8081/api/v1/ml/price-estimate \
 curl -sS 'http://localhost:8081/api/v1/ml/similar-products?product_id=1'
 ```
 
-類似商品の例の `1` は登録済みの商品 ID に置き換えます。両モデルは同梱 CSV から各 API プロセスの初回利用時に学習し、メモリ上で再利用します。CSV は DB に自動投入されません。API の応答は [API 契約書](docs/API_CONTRACT.md) に記載しています。Gemini 連携は Vertex AI の利用設定が整うまで保留します。
+類似商品の例の `1` は登録済みの商品 ID に置き換えます。両モデルは同梱 CSV から各 API プロセスの初回利用時に学習し、メモリ上で再利用します。CSV は DB に自動投入されません。API の応答は [API 契約書](docs/API_CONTRACT.md) に記載しています。Gemini の商品説明生成 API は Vertex AI 経由で利用します。Cloud Run の設定は [Gemini / Vertex AI 設定手順](docs/GEMINI_SETUP.md) を参照してください。
 
 ## Cloud Run / Cloud SQL の準備
 

@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.ai import router as ai_router
 from app.ml.routes import router as ml_router
 from app.products import router as products_router
 
@@ -44,6 +45,7 @@ app.add_middleware(
 
 app.include_router(products_router)
 app.include_router(ml_router)
+app.include_router(ai_router)
 
 
 @app.get("/health", tags=["operations"])

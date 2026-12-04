@@ -16,6 +16,7 @@
 | `POST /api/v1/products/{product_id}/purchase` | 必須 | `201`、購入記録 |
 | `POST /api/v1/ml/price-estimate` | 不要 | `200`、参考価格と価格帯 |
 | `GET /api/v1/ml/similar-products?product_id=...` | 不要 | `200`、推薦方法と商品オブジェクトの配列 |
+| `POST /api/v1/ai/generate-description` | 必須 | `200`、Gemini が生成した説明文の下書き |
 
 ## 商品一覧・詳細
 
@@ -132,6 +133,41 @@
   "items": []
 }
 ```
+
+## Geminiによる商品説明の下書き
+
+`POST /api/v1/ai/generate-description` はFirebase IDトークンが必要です。出品フォームで入力した商品名、カテゴリ、状態、任意のブランドとメモをVertex AI経由でGeminiに渡し、商品説明の下書きを返します。下書きは画面上で編集してから出品します。生成した説明文は自動で保存・出品されません。
+
+リクエスト例：
+
+```json
+{
+  "title": "統計力学の教科書",
+  "category": "教科書・参考書",
+  "condition": "good",
+  "brand": null,
+  "notes": "書き込みが数ページあります"
+}
+```
+
+| キー | 条件 |
+| --- | --- |
+| `title` | 必須。1〜120文字 |
+| `category` | 必須。1〜60文字 |
+| `condition` | 必須。`like_new`、`good`、`fair` のいずれか |
+| `brand` | 任意。80文字以下または `null` |
+| `notes` | 任意。1,000文字以下または `null` |
+
+成功時は `200` と次の JSON を返します。`model` は使用したモデル名です。
+
+```json
+{
+  "description": "統計力学を学ぶ方向けの教科書です。書き込みが数ページあります。",
+  "model": "gemini-2.5-flash"
+}
+```
+
+Vertex AI API、Geminiの呼び出し権限、Cloud Run環境変数が未設定の場合やモデル呼び出しに失敗した場合は `503` を返します。設定は [Gemini / Vertex AI 設定手順](GEMINI_SETUP.md) を参照してください。
 
 ## エラーの形式
 
