@@ -6,14 +6,14 @@
 
 1. 対象プロジェクトで Vertex AI API を有効にします。
 2. Cloud Run の `recampus-api` に設定されている実行サービスアカウントを確認します。
-3. **そのサービスアカウント**に `Vertex AI User`（`roles/aiplatform.user`）を付与します。Cloud Runの実行サービスアカウントでは Application Default Credentials が使われます。
+3. **そのサービスアカウント**に `Agent Platform User`（`roles/aiplatform.user`）を付与します。Cloud Runの実行サービスアカウントでは Application Default Credentials が使われます。
 4. Cloud Runサービスに以下の環境変数を設定し、新しいリビジョンをデプロイします。
 
 | 変数 | 値 |
 | --- | --- |
 | `GEMINI_PROJECT_ID` | UTTCプロジェクトID `uttc-c10-yusuke-kaneda-77193c` |
-| `GEMINI_LOCATION` | `us-central1` |
-| `GEMINI_MODEL` | `gemini-2.5-flash` |
+| `GEMINI_LOCATION` | `global`（Gemini 3.5 Flash-Lite のグローバルエンドポイント） |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` |
 
 Geminiのモデル呼び出しは、Cloud Runサービスに接続されたGoogle Cloudプロジェクトの利用として記録されます。利用量に応じた料金が発生する可能性があります。請求はそのプロジェクトに紐づいた請求先に計上されるため、個人用のAPIキーは使いません。
 

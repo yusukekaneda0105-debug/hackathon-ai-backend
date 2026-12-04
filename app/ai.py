@@ -78,8 +78,8 @@ async def generate_description(body: DescriptionRequest, _user: AuthenticatedUse
     if not project:
         raise HTTPException(503, "Gemini project is not configured")
 
-    location = os.getenv("GEMINI_LOCATION", "us-central1").strip()
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    location = os.getenv("GEMINI_LOCATION", "global").strip()
+    model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
     product = body.model_dump(mode="json")
 
     try:

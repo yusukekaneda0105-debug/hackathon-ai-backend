@@ -163,7 +163,7 @@
 ```json
 {
   "description": "統計力学を学ぶ方向けの教科書です。書き込みが数ページあります。",
-  "model": "gemini-2.5-flash"
+  "model": "gemini-3.5-flash-lite"
 }
 ```
 
