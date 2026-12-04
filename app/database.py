@@ -12,14 +12,19 @@ def database_url() -> URL:
     if not password:
         raise RuntimeError("MYSQL_PASSWORD is required")
 
+    socket = os.getenv("MYSQL_UNIX_SOCKET", "").strip()
+    query = {"charset": "utf8mb4"}
+    if socket:
+        query["unix_socket"] = socket
+
     return URL.create(
         "mysql+asyncmy",
         username=os.getenv("MYSQL_USER", "marketplace"),
         password=password,
-        host=os.getenv("MYSQL_HOST", "127.0.0.1"),
-        port=int(os.getenv("MYSQL_PORT", "33307")),
+        host=None if socket else os.getenv("MYSQL_HOST", "127.0.0.1"),
+        port=None if socket else int(os.getenv("MYSQL_PORT", "33307")),
         database=os.getenv("MYSQL_DATABASE", "marketplace"),
-        query={"charset": "utf8mb4"},
+        query=query,
     )
 
 
