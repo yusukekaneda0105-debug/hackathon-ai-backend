@@ -65,3 +65,62 @@ class Purchase(Base):
     )
     purchased_at: Mapped[datetime] = mapped_column(default=utc_now)
     price_yen: Mapped[int]
+
+
+class Skill(Base):
+    __tablename__ = "skills"
+    __table_args__ = (
+        CheckConstraint("price_type IN ('fixed', 'hourly', 'quote')", name="ck_skills_price_type"),
+        CheckConstraint(
+            "(price_yen IS NULL AND price_type = 'quote') OR price_yen > 0 AND price_yen IS NOT NULL",
+            name="ck_skills_price",
+        ),
+        CheckConstraint("delivery_mode IN ('online', 'on_campus', 'both')", name="ck_skills_delivery"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    seller_uid: Mapped[str] = mapped_column(
+        String(128, collation="utf8mb4_0900_bin"), ForeignKey("users.firebase_uid")
+    )
+    title: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(60))
+    price_type: Mapped[str] = mapped_column(String(6))
+    price_yen: Mapped[int | None]
+    delivery_mode: Mapped[str] = mapped_column(String(9))
+    duration_minutes: Mapped[int | None]
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
+
+
+class SkillRequest(Base):
+    __tablename__ = "skill_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('requested', 'accepted', 'declined', 'completed', 'cancelled')",
+            name="ck_skill_requests_status",
+        ),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    skill_id: Mapped[int] = mapped_column(ForeignKey("skills.id"))
+    requester_uid: Mapped[str] = mapped_column(
+        String(128, collation="utf8mb4_0900_bin"), ForeignKey("users.firebase_uid")
+    )
+    message: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(9), default="requested")
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
+
+
+class ProductFavorite(Base):
+    __tablename__ = "product_favorites"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    user_uid: Mapped[str] = mapped_column(
+        String(128, collation="utf8mb4_0900_bin"), ForeignKey("users.firebase_uid"), primary_key=True
+    )
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)

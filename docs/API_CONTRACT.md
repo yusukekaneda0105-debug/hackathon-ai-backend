@@ -18,6 +18,47 @@
 | `GET /api/v1/ml/similar-products?product_id=...` | 不要 | `200`、推薦方法と商品オブジェクトの配列 |
 | `POST /api/v1/ai/generate-description` | 必須 | `200`、Gemini が生成した説明文の下書き |
 
+## スキル・商品編集・お気に入り
+
+| メソッドとパス | Firebase 認証 | 成功時 |
+| --- | --- | --- |
+| `GET /api/v1/skills` | 不要 | `200`、スキル配列 |
+| `GET /api/v1/skills/{id}` | 不要 | `200`、スキル |
+| `POST /api/v1/skills` | 必須 | `201`、作成したスキル |
+| `POST /api/v1/skills/{id}/requests` | 必須 | `201`、作成した依頼 |
+| `GET /api/v1/me/skill-requests?role=buyer\|seller` | 必須 | `200`、自分が当事者の依頼配列 |
+| `PATCH /api/v1/skill-requests/{id}` | 必須 | `200`、更新後の依頼 |
+| `PATCH /api/v1/products/{id}` | 必須 | `200`、更新後の商品 |
+| `GET /api/v1/me/favorites` | 必須 | `200`、お気に入りの商品オブジェクト配列 |
+| `PUT /api/v1/products/{id}/favorite` | 必須 | `204`、本文なし |
+| `DELETE /api/v1/products/{id}/favorite` | 必須 | `204`、本文なし |
+
+配列の API は `limit`（1〜100、既定50）と `offset`（0〜2,147,483,647、既定0）を受け付け、該当なしは `[]` を返します。スキルと依頼は ID 降順、お気に入りは登録日時降順・同時刻なら商品 ID 降順です。`{id}` は 1〜2,147,483,647 の整数です。
+
+### スキル出品と依頼
+
+```json
+{
+  "title": "Python の基礎を一緒に学ぶ",
+  "description": "初めての方向けに変数と条件分岐を練習します。",
+  "category": "プログラミング",
+  "price_type": "hourly",
+  "price_yen": 1500,
+  "delivery_mode": "both"
+}
+```
+
+- `title`、`description`、`category` の上限は 120、4,000、60 文字です。空文字は不可。`price_type` は `fixed`（固定）、`hourly`（時間単価）、`quote`（見積もり）。`price_yen` は正の JSON 整数（最大 2,147,483,647）で、`quote` のときだけ省略または `null` にできます。
+- `delivery_mode` は `online`（オンライン）、`on_campus`（学内対面の希望）、`both`（両方）です。提供方法の指定で閲覧者の所属は制限されません。
+- 任意の `duration_minutes` は正の JSON 整数（最大 2,147,483,647）または `null` です。スキルの応答には入力項目に加え `id`、`seller_uid`、`status: "active"`、`created_at`、`updated_at` が含まれます。出品者 UID はトークンから取得します。
+- 依頼の本文は `{"message":"初めてですが受講できますか？"}` です。1〜2,000文字のメッセージが必須で、依頼者 UID はトークンから取得します。自分のスキルへの依頼は `403` です。応答と履歴には `id`、`skill_id`、`seller_uid`、`requester_uid`、`message`、`status`、`created_at`、`updated_at`、`skill`（`id`、`title`、`price_type`、`price_yen`）が含まれます。作成時は `requested` です。決済やスキルの価格予測はありません。
+- 状態更新の本文は `{"status":"accepted"}` の形式です。出品者は `requested → accepted / declined`、`accepted → completed` が可能で、依頼者は `requested / accepted → cancelled` が可能です。状態の再設定や終端状態からの更新は `409`、当事者の役割にない操作は `403`、依頼が存在しない場合や当事者以外からの更新は `404` です。
+
+### 商品編集とお気に入り
+
+- 商品編集は `{"price_yen":1800}` のように変更する項目だけ送ります。編集可能なのは出品リクエストと同じ項目です。省略された項目は維持し、`brand` と `image_url` は `null` で消せます。空の本文や `seller_uid`、`status` などの未定義項目は `422`、出品者本人以外は `403`、対象商品がなければ `404` です。売却済み商品も編集できます。購入記録には購入時点の価格が残ります。
+- お気に入りの `PUT` と `DELETE` は本文不要です。繰り返しても重複せず `204` を返します。対象商品が存在しない場合は `PUT` が `404`、`DELETE` は解除済みとして `204` です。一覧はトークンの UID で絞り込み、売却済みの商品も含みます。
+
 ## 商品一覧・詳細
 
 `GET /api/v1/products?limit=20&offset=0` は、商品を新しい順（ID 降順）に返します。本文は不要です。クエリの `limit` は整数 1〜100（既定50）、`offset` は整数 0〜2,147,483,647（既定0）です。売り切れも `status: "sold"` で返ります。該当なしは `200` と `[]` です。応答は配列そのもので、総件数は含みません。
