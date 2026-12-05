@@ -94,7 +94,7 @@ Cloud SQL の **ユーザーを追加** で既定の組み込みユーザーを�
    ```
 
 2. **Cloud Run → ジョブ → コンテナをデプロイ** で、Job を作ります。コンテナのコマンドは `alembic`、引数は `upgrade` と `head` を別々の項目に設定します。タスク数は1、再試行回数は0に設定します。**Cloud SQL 接続** で対象インスタンスを追加し、Job 用 ID、`MYSQL_DATABASE`、`MYSQL_UNIX_SOCKET`、Job 用の `MYSQL_USER` と `MYSQL_PASSWORD` を設定して、一度実行します。 [Cloud Run Job の作成](https://docs.cloud.google.com/run/docs/create-jobs)
-3. Job が成功したら、Cloud SQL で `marketplace.alembic_version` の `version_num` が `0001_marketplace` であることを確認します。最初の実行が失敗した場合は、既に作られたテーブルと履歴を調べてから再実行します。MySQL の DDL は途中まで反映されることがあるため、テーブルの削除や `alembic stamp` で履歴を飛ばす操作は行いません。
+3. 将来この版をデプロイする際は、Job の成功後に `marketplace.alembic_version` の `version_num` が `0002_skills_and_favorites` であることを確認します。お気に入り解除のため、アプリ用ユーザーには `marketplace.product_favorites` テーブルに限定した `DELETE` 権限も必要です。最初の実行が失敗した場合は、既に作られたテーブルと履歴を調べてから再実行します。MySQL の DDL は途中まで反映されることがあります。この移行はローカル MySQL で検証し、Cloud SQL への適用は行っていません。
 4. **Cloud Run → サービス → コンテナをデプロイ** で、同じイメージの専用サービスを作ります。コンテナポートは `8080` で、コマンドと引数は空欄にして Dockerfile の既定を使います。実行環境は第2世代を選びます。サービス用 ID、Cloud SQL 接続、表の環境変数、サービス用の `MYSQL_USER` とシークレットを設定します。Unix ソケット方式では `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_ROOT_PASSWORD` の入力は不要です。Cloud Run の Secret Manager へのアクセス権と、MySQL 内の権限は別々に確認します。 [Cloud Run のコンテナ要件](https://docs.cloud.google.com/run/docs/container-contract) · [Cloud SQL 接続](https://docs.cloud.google.com/sql/docs/mysql/connect-run)
 5. Vercel Preview のブラウザから直接呼ぶ場合は、UTTC が許可した範囲で Cloud Run の HTTP 呼び出しを公開します。Firebase 認証はアプリの出品・購入に対する認証です。Cloud Run の IAM 認証が必須の構成で Firebase ID トークンをそのまま送ると Cloud Run 側で拒否されるので、その場合は承認済みの中継が必要です。CORS はブラウザ向け設定で、API の認証を代替しません。 [Cloud Run の公開アクセス](https://docs.cloud.google.com/run/docs/authenticating/public)
 

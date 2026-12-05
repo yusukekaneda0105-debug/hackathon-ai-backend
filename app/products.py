@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, model_validator
 from sqlalchemy import select
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,18 +19,40 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 AuthenticatedUser = Annotated[FirebaseUser, Depends(require_user)]
 Condition = Literal["like_new", "good", "fair"]
 UTCDateTime = Annotated[datetime, AfterValidator(lambda value: value.replace(tzinfo=UTC))]
+Title = Annotated[str, Field(min_length=1, max_length=120)]
+Description = Annotated[str, Field(min_length=1, max_length=4000)]
+Category = Annotated[str, Field(min_length=1, max_length=60)]
+Price = Annotated[int, Field(strict=True, gt=0, le=MYSQL_INT_MAX)]
 
 
 class ProductCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    title: str = Field(min_length=1, max_length=120)
-    description: str = Field(min_length=1, max_length=4000)
-    category: str = Field(min_length=1, max_length=60)
+    title: Title
+    description: Description
+    category: Category
     brand: str | None = Field(default=None, max_length=80)
     condition: Condition
-    price_yen: int = Field(strict=True, gt=0, le=MYSQL_INT_MAX)
+    price_yen: Price
     image_url: HttpUrl | None = None
+
+
+class ProductUpdate(ProductCreate):
+    title: Title | None = None
+    description: Description | None = None
+    category: Category | None = None
+    condition: Condition | None = None
+    price_yen: Price | None = None
+
+    @model_validator(mode="after")
+    def check_updates(self):
+        updates = self.model_dump(exclude_unset=True)
+        if not updates:
+            raise ValueError("Provide at least one field to edit")
+        for field in ("title", "description", "category", "condition", "price_yen"):
+            if field in updates and updates[field] is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
 
 class ProductResponse(BaseModel):
@@ -96,6 +118,22 @@ async def create_product(body: ProductCreate, user: AuthenticatedUser, session: 
     async with session.begin():
         await ensure_user(session, user)
         session.add(product)
+    return product
+
+
+@router.patch("/{product_id}", response_model=ProductResponse)
+async def update_product(
+    product_id: ProductID, body: ProductUpdate, user: AuthenticatedUser, session: Session
+):
+    async with session.begin():
+        product = await session.get(Product, product_id, with_for_update=True)
+        if product is None:
+            raise HTTPException(404, "Product not found")
+        if product.seller_uid != user.uid:
+            raise HTTPException(403, "Only the seller can edit this product")
+
+        for field, value in body.model_dump(mode="json", exclude_unset=True).items():
+            setattr(product, field, value)
     return product
 
 

@@ -5,8 +5,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai import router as ai_router
+from app.favorites import router as favorites_router
 from app.ml.routes import router as ml_router
 from app.products import router as products_router
+from app.skills import router as skills_router
 
 
 def _cors_origins() -> list[str]:
@@ -39,11 +41,13 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
     allow_credentials=True,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(products_router)
+app.include_router(skills_router)
+app.include_router(favorites_router)
 app.include_router(ml_router)
 app.include_router(ai_router)
 
