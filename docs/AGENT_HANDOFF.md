@@ -1,19 +1,20 @@
 # First assignments for Codex and Claude Code
 
-This file turns the project spec into two non-overlapping first tasks. Keep each agent on its own repository and branch.
+Both starter branches have already been prepared by the project manager. Use these prompts to review those branches; do not recreate them.
 
-## Codex — backend setup task
-Copy this task into Codex after both repos are open locally:
+## Codex — review backend scaffold
+Copy into Codex after opening both repositories locally:
 
-> Work on backend task BE-01 only. Read ../hackathon-ai-backend/AGENTS.md, docs/PROJECT_SPEC.md, docs/PROGRESS.md, and docs/WORK_PLAN.md. Inspect the backend repo and its Git state first. Create a minimal Python FastAPI service that starts locally and exposes GET /health returning a small JSON success response. Add only the dependencies and Docker support needed for the existing curriculum-aligned Python/FastAPI environment. Add configurable CORS origins via environment variable, but do not put secrets in source. Do not create or modify GCP resources, use personal API keys, or add product features in this task. Work on feat/api-skeleton and report files, run commands, result, and blockers. Keep main unchanged.
+> Work on BE-01 review only. Read AGENTS.md, docs/PROJECT_SPEC.md, docs/PROGRESS.md, and docs/WORK_PLAN.md. The feat/api-skeleton branch already exists and contains the initial FastAPI health endpoint, Dockerfile, requirements, .env.example, and README. Fetch/check out that branch, inspect Git status, and review the implementation. Run it locally using the README instructions; fix only issues that prevent startup or violate AGENTS.md. Do not add product APIs, database setup, Firebase, Gemini, or GCP resources in this task. Do not deploy or use any personal billing/API key. Report the commands/results and unresolved issues. Keep main unchanged.
 
-## Claude Code — frontend shell task
-Copy this task into Claude Code in the frontend repo:
+## Claude Code — review frontend shell
+Copy into Claude Code while in the frontend repository:
 
-> Work on frontend task FE-01 only. Read AGENTS.md, docs/FRONTEND_STATUS.md, and the canonical spec/progress/work plan from the sibling hackathon-ai-backend repo. Inspect Git status and existing React code before editing. Create a simple, responsive student reuse marketplace shell in the existing React + TypeScript + Vite app: header, product listing cards using local mock data, and navigation/actions placeholders for login, listing, and product detail. Preserve Firebase Auth files/config and existing Vercel setup; do not make API calls yet, do not add dependencies, and do not create or change deployment settings. Remove or bypass only the old feed UI needed to show the marketplace shell. Use feat/marketplace-shell and report files, build/lint commands, result, and blockers. Keep main unchanged.
+> Work on FE-01 review only. Read AGENTS.md, docs/FRONTEND_STATUS.md, and the canonical specification/progress/work plan in the sibling hackathon-ai-backend repository. The feat/marketplace-shell branch already exists with a mock marketplace home, category/search filtering, and a product detail modal. Fetch/check out that branch and inspect Git status. Review the UI and run the existing build/lint commands. Fix only startup/build/lint problems or clear UI defects in this shell. Do not add API calls, authentication, product creation/purchase, dependencies, or change Vercel settings yet. Do not delete Firebase config files. Report commands/results and blockers. Keep main unchanged.
 
-## Coordination
-1. Both agents start on separate branches and separate repositories.
-2. Do not merge either branch until Codex has reviewed the changes and the owner has seen the result.
-3. Next backend task is API + database design/implementation; next frontend task is Firebase login and API integration against the exact contract in PROJECT_SPEC.md.
-4. If a local repo is not current, do not force push or discard local edits. First report the current branch and changes.
+## Coordination after review
+1. Work on separate repositories/branches; never edit the same files concurrently.
+2. Do not merge either branch until the owner has seen the result and Codex has reviewed it.
+3. Next backend work: database connectivity/migrations, then product APIs, then simulated purchase, then ML.
+4. Next frontend work: Firebase login, product API integration, listing/purchase flow, then ML results UI, following the exact contract in PROJECT_SPEC.md.
+5. If a local repository has uncommitted changes, preserve them and report current branch/status before switching. Do not force push or discard changes.

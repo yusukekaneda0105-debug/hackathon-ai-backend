@@ -13,6 +13,7 @@
 
 ## 3. AIコース必須要件
 - Reactフロントエンド、Pythonバックエンド
+- Google Gemini APIを利用するAI機能（UTTC管理の認証情報・UTTC負担で利用）
 - ユーザー登録・認証
 - 商品出品（商品情報入力）
 - 購入フロー（決済API不要）
@@ -48,13 +49,15 @@
 - 前処理、特徴量、クラスタ数、件数を記録する。初期データ/モデル未ロード時の分かりやすいフォールバックを設ける。
 - API案: GET /api/v1/ml/similar-products?product_id=...
 
-### Gemini API
-出品情報から商品説明文の下書きを作る機能を候補とし、Vertex AI の利用設定が整うまで連携を保留する。個人キーや個人課金は使わない。
+### Gemini API（必須）
+AIコースの技術スタック上、Gemini APIの利用は必須要件として扱う。MVPでは出品情報から商品説明文の下書きを生成する。UTTC支給キー、またはUTTC管理のVertex AI認証を使い、利用料はUTTC管理のプロジェクト/請求先に計上する。個人キー・個人課金は使わない。必要な認証情報やクォータが未設定なら、早めに運営へ依頼し、機能をスキップしたまま提出しない。Geminiが一時的に利用できなくても、認証・出品・購入等の基本フローは利用できるようにする。
+
+この実装では、Vertex AI経由で出品の商品説明文の下書きを生成する。設定手順は [Gemini / Vertex AI 設定手順](GEMINI_SETUP.md) を参照。
 
 ## 6. 認証・構成
 - FE: 既存のReact + TypeScript + Vite repo、Firebase Authの再利用可否を確認、Vercel。
-- BE: Python + FastAPI、Cloud Run。
-- DB: Cloud SQL MySQL。UTTC管理プロジェクト内の既存資源を確認し、個人課金を発生させない。新しい課金リソースを勝手に作らない。
+- BE: Python + FastAPI、Cloud Run（必須）。UTTC管理プロジェクトと請求先で運用する。
+- DB: Cloud SQL MySQL（必須）。まずUTTC管理プロジェクト内の既存資源を再利用し、無ければUTTC負担のプロジェクト内に構築する。個人課金になるリソースは作成しない。
 - FEはFirebase ID tokenをAuthorization: Bearerで送る案。BEはFirebase Admin等で検証する。サービスアカウント秘密鍵をGitHubへ置かず、Cloud Runサービスアカウント等を使う。既存コードを確認してから実装を確定。
 - APIはHTTPS JSON。既存FEのWebSocket/投稿UIは無理に流用せず、必要な認証部を確認してHTTP API中心へ移行。
 - secretsはローカル/ホスティング環境変数で管理し、.envはコミットしない。
@@ -111,9 +114,9 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 - 発表: 課題→利用者→一連の操作→2つのMLの仕組みと限界→デプロイ構成の順で説明する。実際に動くデモを中心にし、過大な性能主張をしない。
 
 ## 12. 未決事項
-1. Gemini支給キー、料金負担/上限、AIコースでの必須度。
-2. UTTC管理Cloud SQLインスタンスの再利用可否と費用。
-3. 実データで予測精度を評価する場合のデータ入手方法と利用条件。今回の学習と評価には自作の架空データを採用した。
+1. Gemini支給キーまたはUTTC管理Vertex AI認証、利用枠、UTTC請求先の確認（Gemini利用自体は必須）。
+2. UTTC管理GCPプロジェクトの権限/請求先連携と既存Cloud Run/Cloud SQL資源の確認（利用自体は必須。不足資源はUTTC負担で用意）。
+3. 実データで評価するためのAmazon Reviews 2023の小サンプルなどの入手方法と利用条件。現在の学習と評価には自作の架空データを使用。
 4. Firebase ID tokenのCloud Run Python検証方法/権限。
 5. Vercelがデプロイしているブランチ、Root Directory、production URL。
 決定したらdocs/PROGRESS.mdを更新し、推測を決定済みにしない。

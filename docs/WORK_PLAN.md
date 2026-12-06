@@ -4,10 +4,11 @@
 
 ## 12/3(木)
 - [x] コンセプトを決定し、要件/設計の初版を文書化
+- [x] Cloud Run・Cloud SQL・Gemini APIを必須要件として扱い、UTTC負担で使う方針を決定
 - [ ] MacのVS CodeでFE/BE両repoとブランチ/未コミット変更を確認
 - [ ] VercelがどのブランチとRoot Directoryをデプロイ中か確認
-- [ ] UTTC管理GCPの既存Cloud Run/Cloud SQLを再利用できるか確認（個人課金なし）
-- [ ] Gemini支給キー、料金負担、AIコース要件の扱いを確認
+- [ ] UTTC管理GCPプロジェクトの権限とUTTC請求先の連携を確認し、既存Cloud Run/Cloud SQLを確認（不足資源はUTTC負担で用意。個人課金なし）
+- [ ] Geminiの支給キーまたはUTTC管理Vertex AI認証と利用枠を確認（Gemini機能は必須。個人キーなし）
 
 ## 12/4(金): 早期デプロイ
 - [ ] BE /healthをローカル起動してCloud Runへ最小デプロイ
@@ -29,7 +30,7 @@
 - [ ] unlabeled商品特徴でクラスタリング
 - [ ] 詳細ページに類似商品を表示
 - [ ] FE/BE/DB統合の不具合を解消
-- [ ] Geminiは支給キーと料金が確認できた場合のみ追加
+- [ ] Gemini APIで商品説明文生成を実装（UTTC管理認証・請求を使用）。アクセスが無ければ運営へ依頼し、個人キーで代替しない
 
 ## 12/8(火): デプロイ・デモ
 - [ ] Vercel、Cloud Run、Cloud SQLの本番接続を確認
