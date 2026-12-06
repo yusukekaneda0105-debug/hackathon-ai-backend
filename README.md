@@ -32,7 +32,7 @@ CORS_ORIGINS=http://localhost:5173
 CORS_ORIGINS=https://example-branch-preview.vercel.app,https://example-marketplace.vercel.app
 ```
 
-ローカルで設定を変えたら `docker compose up -d api` で反映します。フロントエンドが呼ぶ API のベース URL は、ローカルでは `http://localhost:8081`、プレビューからは公開後の Cloud Run の HTTPS URL です。許可するメソッドは `GET` と `POST` です。ブラウザが事前に送る `OPTIONS` は FastAPI が処理し、`Authorization` と `Content-Type` を許可します。
+ローカルで設定を変えたら `docker compose up -d api` で反映します。フロントエンドが呼ぶ API のベース URL は、ローカルでは `http://localhost:8081`、プレビューからは公開後の Cloud Run の HTTPS URL です。`GET`、`POST`、`PATCH`、`PUT`、`DELETE` を許可します。ブラウザが事前に送る `OPTIONS` は FastAPI が処理し、`Authorization` と `Content-Type` を許可します。
 
 ```sh
 curl -i -X OPTIONS http://localhost:8081/api/v1/products \
@@ -53,7 +53,7 @@ curl -i -X POST http://localhost:8081/api/v1/products/1/purchase
 docker compose exec api alembic current
 ```
 
-初回起動時は順に `200` と `{"status":"ok"}`、`200` と空の一覧 `[]`、`404`、`401`、マイグレーション `0001_marketplace (head)` が期待されます。初期商品は投入されません。
+初回起動時は順に `200` と `{"status":"ok"}`、`200` と空の一覧 `[]`、`404`、`401`、マイグレーション `0002_skills_and_favorites (head)` が期待されます。初期商品は投入されません。スキル依頼・商品編集・お気に入りは [API 契約書](docs/API_CONTRACT.md#スキル商品編集お気に入り) から確認できます。
 
 出品と購入は、既存の Firebase Authentication にログインした架空のデモアカウント2つで確認します。API の操作画面の **Authorize** に、フロントエンドでログインしたアカウントから取得した Firebase ID トークン（Firebase SDK の `getIdToken()` の戻り値）を貼り付けます。値の先頭に `Bearer` を付ける必要はありません。
 
@@ -133,6 +133,8 @@ curl -sS 'http://localhost:8081/api/v1/ml/similar-products?product_id=1'
 ```
 
 類似商品の例の `1` は登録済みの商品 ID に置き換えます。両モデルは同梱 CSV から各 API プロセスの初回利用時に学習し、メモリ上で再利用します。CSV は DB に自動投入されません。API の応答は [API 契約書](docs/API_CONTRACT.md) に記載しています。Gemini の商品説明生成 API は Vertex AI 経由で利用します。Cloud Run の設定は [Gemini / Vertex AI 設定手順](docs/GEMINI_SETUP.md) を参照してください。
+
+行動履歴を使うバスケット分析・次の商品推薦に必要なデータと試行案は [行動履歴を使う推薦の検討](docs/BEHAVIOR_RECOMMENDATION.md) に記載しています。
 
 ## Cloud Run / Cloud SQL の準備
 

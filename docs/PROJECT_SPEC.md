@@ -82,6 +82,10 @@ purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購
 
 FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は実装前にFE/BEで合意する。
 
+フロントエンド連携時の入出力、認証、エラー例は [API 契約書](API_CONTRACT.md) を参照。
+
+スキル出品・依頼、出品者による商品編集、ユーザー別お気に入りを追加する。スキルはモノの購入と別に状態を管理し、決済と価格予測は行わない。大学メール認証と大学別のアクセス制御は今回の実装範囲外。
+
 ### 商品・模擬購入 API の実装契約
 
 - 一覧は新しい出品順（ID の降順）の JSON 配列。売り切れも `status: "sold"` で返す。`limit` は 1〜100（既定 50）、`offset` は 0 以上（既定 0）。
@@ -96,7 +100,6 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 - `POST /api/v1/ml/price-estimate` は `title`、`category`、`condition`、任意の `brand` を受け取る。価格帯・予測値（整数の円）、`model_version`、学習済みカテゴリに含まれるかを表す `category_seen` を返す。価格欄の名前は `estimated_price_yen`、`range_low_yen`、`range_high_yen`。
 - `GET /api/v1/ml/similar-products?product_id=...` は `product_id`、`method`、`model_version`、商品一覧と同じ形式の `items` を返す。`limit` は 1〜20（既定6）。対象商品がなければ `404`。候補は対象商品を除く販売中の商品で、手法は `cluster`、`category_fallback`、`none` のいずれか。クラスタを使わない場合の `model_version` は `null`。
 - どちらも認証なしで利用できる。学習データの出典、手法、評価の再現手順は [README](../README.md#機械学習) を参照。
-
 
 ## 9. デモ・品質
 認証→出品→一覧/詳細→価格目安/類似商品→模擬購入をデモできること。架空ユーザー・商品だけを使う。CORSは実際のVercel originに限定。Cloud Run本番でローカル専用DBホスト名 db を使わない。追加機能より必須機能の安定動作を優先する。
