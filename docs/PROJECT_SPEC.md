@@ -80,6 +80,15 @@ purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購
 
 FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は実装前にFE/BEで合意する。
 
+### 商品・模擬購入 API の実装契約
+
+- 一覧は新しい出品順（ID の降順）の JSON 配列。売り切れも `status: "sold"` で返す。`limit` は 1〜100（既定 50）、`offset` は 0 以上（既定 0）。
+- 一覧と詳細に含まれる項目は `id`、`seller_uid`、`title`、`description`、`category`、`brand`、`condition`、`price_yen`、`image_url`、`status`、`created_at`、`updated_at`。日時は UTC。ユーザーのメールアドレスと表示名は公開しない。
+- 出品の必須項目は `title`（120文字まで）、`description`（4,000文字まで）、`category`（60文字まで）、`condition`（`like_new`、`good`、`fair` のいずれか）、`price_yen`（1〜2,147,483,647 の整数）。`brand`（80文字まで）と `image_url`（HTTP(S) URL）は省略または `null` 可。成功時は `201` と商品を返す。
+- 購入は本文なし、または `{}` を送る。成功時は `201` と `id`、`product_id`、`buyer_uid`、`price_yen`（購入時点の価格）、`purchased_at`（UTC）を返す。
+- 出品と購入は `Authorization: Bearer <Firebase ID token>` が必須。出品者と購入者の UID は検証済みトークンから取得する。UID を含む未定義の入力項目は `422`。
+- API エラーは FastAPI の `detail` を返す。未認証・無効なトークンは `401`、自己購入は `403`、商品が存在しなければ `404`、売り切れは `409`、入力エラーは `422`。Firebase のプロジェクト ID 未設定や公開鍵取得の障害時には認証が必要な操作を `503` で拒否する。
+
 ## 9. デモ・品質
 認証→出品→一覧/詳細→価格目安/類似商品→模擬購入をデモできること。架空ユーザー・商品だけを使う。CORSは実際のVercel originに限定。Cloud Run本番でローカル専用DBホスト名 db を使わない。追加機能より必須機能の安定動作を優先する。
 

@@ -1,0 +1,67 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import CheckConstraint, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def utc_now() -> datetime:
+    # MySQL DATETIME stores a wall-clock value. All application writes use UTC.
+    return datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    firebase_uid: Mapped[str] = mapped_column(
+        String(128, collation="utf8mb4_0900_bin"), primary_key=True
+    )
+    email: Mapped[str | None] = mapped_column(String(320))
+    display_name: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+
+class Product(Base):
+    __tablename__ = "products"
+    __table_args__ = (
+        CheckConstraint("`condition` IN ('like_new', 'good', 'fair')", name="ck_products_condition"),
+        CheckConstraint("status IN ('available', 'sold')", name="ck_products_status"),
+        CheckConstraint("price_yen > 0", name="ck_products_price"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    seller_uid: Mapped[str] = mapped_column(
+        String(128, collation="utf8mb4_0900_bin"), ForeignKey("users.firebase_uid")
+    )
+    title: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(60))
+    brand: Mapped[str | None] = mapped_column(String(80))
+    condition: Mapped[str] = mapped_column(String(8))
+    price_yen: Mapped[int]
+    image_url: Mapped[str | None] = mapped_column(String(2083))
+    status: Mapped[str] = mapped_column(String(9), default="available")
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
+
+
+class Purchase(Base):
+    __tablename__ = "purchases"
+    __table_args__ = (
+        UniqueConstraint("product_id", name="uq_purchases_product_id"),
+        CheckConstraint("price_yen > 0", name="ck_purchases_price"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    buyer_uid: Mapped[str] = mapped_column(
+        String(128, collation="utf8mb4_0900_bin"), ForeignKey("users.firebase_uid")
+    )
+    purchased_at: Mapped[datetime] = mapped_column(default=utc_now)
+    price_yen: Mapped[int]
