@@ -131,6 +131,8 @@ async def update_product(
             raise HTTPException(404, "Product not found")
         if product.seller_uid != user.uid:
             raise HTTPException(403, "Only the seller can edit this product")
+        if product.status == "sold":
+            raise HTTPException(409, "Product is already sold")
 
         for field, value in body.model_dump(mode="json", exclude_unset=True).items():
             setattr(product, field, value)
