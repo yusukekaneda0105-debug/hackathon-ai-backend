@@ -52,6 +52,8 @@
 ### Gemini API（必須）
 AIコースの技術スタック上、Gemini APIの利用は必須要件として扱う。MVPでは出品情報から商品説明文の下書きを生成する。UTTC支給キー、またはUTTC管理のVertex AI認証を使い、利用料はUTTC管理のプロジェクト/請求先に計上する。個人キー・個人課金は使わない。必要な認証情報やクォータが未設定なら、早めに運営へ依頼し、機能をスキップしたまま提出しない。Geminiが一時的に利用できなくても、認証・出品・購入等の基本フローは利用できるようにする。
 
+この実装では、Vertex AI経由で出品の商品説明文の下書きを生成する。設定手順は [Gemini / Vertex AI 設定手順](GEMINI_SETUP.md) を参照。
+
 ## 6. 認証・構成
 - FE: 既存のReact + TypeScript + Vite repo、Firebase Authの再利用可否を確認、Vercel。
 - BE: Python + FastAPI、Cloud Run（必須）。UTTC管理プロジェクトと請求先で運用する。
@@ -89,6 +91,13 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 - 出品と購入は `Authorization: Bearer <Firebase ID token>` が必須。出品者と購入者の UID は検証済みトークンから取得する。UID を含む未定義の入力項目は `422`。
 - API エラーは FastAPI の `detail` を返す。未認証・無効なトークンは `401`、自己購入は `403`、商品が存在しなければ `404`、売り切れは `409`、入力エラーは `422`。Firebase のプロジェクト ID 未設定や公開鍵取得の障害時には認証が必要な操作を `503` で拒否する。
 
+### ML API の実装契約
+
+- `POST /api/v1/ml/price-estimate` は `title`、`category`、`condition`、任意の `brand` を受け取る。価格帯・予測値（整数の円）、`model_version`、学習済みカテゴリに含まれるかを表す `category_seen` を返す。価格欄の名前は `estimated_price_yen`、`range_low_yen`、`range_high_yen`。
+- `GET /api/v1/ml/similar-products?product_id=...` は `product_id`、`method`、`model_version`、商品一覧と同じ形式の `items` を返す。`limit` は 1〜20（既定6）。対象商品がなければ `404`。候補は対象商品を除く販売中の商品で、手法は `cluster`、`category_fallback`、`none` のいずれか。クラスタを使わない場合の `model_version` は `null`。
+- どちらも認証なしで利用できる。学習データの出典、手法、評価の再現手順は [README](../README.md#機械学習) を参照。
+
+
 ## 9. デモ・品質
 認証→出品→一覧/詳細→価格目安/類似商品→模擬購入をデモできること。架空ユーザー・商品だけを使う。CORSは実際のVercel originに限定。Cloud Run本番でローカル専用DBホスト名 db を使わない。追加機能より必須機能の安定動作を優先する。
 
@@ -104,7 +113,7 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 ## 12. 未決事項
 1. Gemini支給キーまたはUTTC管理Vertex AI認証、利用枠、UTTC請求先の確認（Gemini利用自体は必須）。
 2. UTTC管理GCPプロジェクトの権限/請求先連携と既存Cloud Run/Cloud SQL資源の確認（利用自体は必須。不足資源はUTTC負担で用意）。
-3. Amazon小サンプルの取得手段/利用条件。必要なら自前データへ。
+3. 実データで評価するためのAmazon Reviews 2023の小サンプルなどの入手方法と利用条件。現在の学習と評価には自作の架空データを使用。
 4. Firebase ID tokenのCloud Run Python検証方法/権限。
 5. Vercelがデプロイしているブランチ、Root Directory、production URL。
 決定したらdocs/PROGRESS.mdを更新し、推測を決定済みにしない。
