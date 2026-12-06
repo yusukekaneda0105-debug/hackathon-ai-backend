@@ -1,6 +1,6 @@
 # Current progress
 
-更新日: 2026-12-03
+更新日: 2026-12-06
 
 ## 決定済み
 - 個人開発、UTTC AIコース。
@@ -11,7 +11,7 @@
 - Cloud Run、Cloud SQL、Gemini APIの利用は必須。Google Cloud/Geminiの費用はUTTC管理プロジェクト・請求先で負担し、個人負担を発生させない。
 - 詳細仕様はAGENTS.md、docs/PROJECT_SPEC.md、docs/WORK_PLAN.mdを参照。
 
-## GitHubで確認した状態
+## GitHubで確認した状態（2026-12-03時点）
 - FE [hackathon-frontend](https://github.com/yusukekaneda0105-debug/hackathon-frontend), main, public: React + TypeScript + Vite。ソースにFirebase Auth、投稿/feed UI、WebSocket連携がある。フリマ機能はこれから。Vercel設定/公開URLはGitHubから未確認。
 - BE [hackathon-ai-backend](https://github.com/yusukekaneda0105-debug/hackathon-ai-backend), main, public: 2026-12-01 initial commit後、READMEのみ。API/DB/MLは未実装。
 - Curriculum [PR #14](https://github.com/UTokyo-Tech-Club/curriculum_10_yusuke-kaneda/pull/14): Firebase認証課題のopen PR。ハッカソンのアプリコードとは別。
@@ -39,8 +39,8 @@
 
 - FE branch feat/marketplace-shell: ユーザーが 2026-12-03 に npm run lint を実行。全体では 103 errors / 13 warnings で失敗。報告された対象は旧feed/tweet/editor/upload/Firebase/WebSocketコード。新しい src/App.tsx / src/main.tsx は出力に含まれていない。旧コード全体のlint修正はMVP必須ではなく、現在は機能実装優先。
 
-
 ## ML・Gemini実装状況（2026-12-06）
+- MLの学習・評価には20商品・60件の自作の架空データを使用。実データでの精度と推薦の有用性は未確認。
 - 商品APIと初期DBマイグレーションはPR #2でmainに統合済み。
 - 価格目安、類似商品、Vertex AI経由のGemini商品説明生成は実装済み。スキルAPI・お気に入り・商品編集はPR #4で確認中。
 - Cloud Runには商品・ML・Gemini APIが稼働中。スキルAPIのDBマイグレーションとCloud Run更新は未実施。

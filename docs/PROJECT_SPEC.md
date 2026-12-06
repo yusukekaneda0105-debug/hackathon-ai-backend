@@ -52,6 +52,8 @@
 ### Gemini API（必須）
 AIコースの技術スタック上、Gemini APIの利用は必須要件として扱う。MVPでは出品情報から商品説明文の下書きを生成する。UTTC支給キー、またはUTTC管理のVertex AI認証を使い、利用料はUTTC管理のプロジェクト/請求先に計上する。個人キー・個人課金は使わない。必要な認証情報やクォータが未設定なら、早めに運営へ依頼し、機能をスキップしたまま提出しない。Geminiが一時的に利用できなくても、認証・出品・購入等の基本フローは利用できるようにする。
 
+この実装では、Vertex AI経由で出品の商品説明文の下書きを生成する。設定手順は [Gemini / Vertex AI 設定手順](GEMINI_SETUP.md) を参照。
+
 ## 6. 認証・構成
 - FE: 既存のReact + TypeScript + Vite repo、Firebase Authの再利用可否を確認、Vercel。
 - BE: Python + FastAPI、Cloud Run（必須）。UTTC管理プロジェクトと請求先で運用する。
@@ -111,7 +113,7 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 ## 12. 未決事項
 1. Gemini支給キーまたはUTTC管理Vertex AI認証、利用枠、UTTC請求先の確認（Gemini利用自体は必須）。
 2. UTTC管理GCPプロジェクトの権限/請求先連携と既存Cloud Run/Cloud SQL資源の確認（利用自体は必須。不足資源はUTTC負担で用意）。
-3. Amazon小サンプルの取得手段/利用条件。必要なら自前データへ。
+3. 実データで評価するためのAmazon Reviews 2023の小サンプルなどの入手方法と利用条件。現在の学習と評価には自作の架空データを使用。
 4. Firebase ID tokenのCloud Run Python検証方法/権限。
 5. Vercelがデプロイしているブランチ、Root Directory、production URL。
 決定したらdocs/PROGRESS.mdを更新し、推測を決定済みにしない。
