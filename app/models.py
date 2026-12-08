@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -90,6 +90,7 @@ class Skill(Base):
     price_yen: Mapped[int | None]
     delivery_mode: Mapped[str] = mapped_column(String(9))
     duration_minutes: Mapped[int | None]
+    image_path: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
 
@@ -111,6 +112,7 @@ class SkillRequest(Base):
     )
     message: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(9), default="requested")
+    skill_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
 

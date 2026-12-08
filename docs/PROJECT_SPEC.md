@@ -76,7 +76,10 @@ purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購
 - POST /api/v1/products (認証必須)
 - POST /api/v1/products/{product_id}/purchase (認証必須、模擬購入)
 - GET /api/v1/me
-- GET /api/v1/me/purchases (余裕があれば)
+- GET /api/v1/me/products（認証必須、本人のモノ出品一覧）
+- GET /api/v1/me/skills（認証必須、本人のスキル出品一覧と進行中の依頼の有無）
+- GET /api/v1/me/purchases（認証必須、本人の模擬購入履歴）
+- PATCH /api/v1/skills/{skill_id}（認証必須、出品者本人のみ。進行中の依頼があれば `409`）
 - POST /api/v1/ml/price-estimate
 - GET /api/v1/ml/similar-products?product_id=...
 

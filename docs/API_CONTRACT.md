@@ -1,10 +1,10 @@
 # 商品・機械学習 API 契約
 
-この文書は商品 API（PR #2）と機械学習 API（PR #3）の実装に対応します。ローカル Compose のベース URL は `http://localhost:8081` です。対話形式で試す場合は [Swagger UI](http://localhost:8081/docs)、型定義を確認する場合は [OpenAPI JSON](http://localhost:8081/openapi.json) を開きます。Cloud Run で公開した後は、そのサービスの HTTPS URL をベース URL に設定します。
+この文書は商品、購入履歴、スキル、機械学習の各 API の実装に対応します。ローカル Compose のベース URL は `http://localhost:8081` です。対話形式で試す場合は [Swagger UI](http://localhost:8081/docs)、型定義を確認する場合は [OpenAPI JSON](http://localhost:8081/openapi.json) を開きます。Cloud Run で公開した後は、そのサービスの HTTPS URL をベース URL に設定します。
 
 ## リクエストの共通ルール
 
-- JSON を送るときは `Content-Type: application/json` を付けます。出品・購入では、ログインしたユーザーの Firebase SDK の `getIdToken()` で得た ID トークンを `Authorization: Bearer <Firebase ID token>` に設定します。
+- JSON を送るときは `Content-Type: application/json` を付けます。認証必須の API では、ログインしたユーザーの Firebase SDK の `getIdToken()` で得た ID トークンを `Authorization: Bearer <Firebase ID token>` に設定します。
 - 商品 ID・価格は整数です。日時は UTC の ISO 8601 文字列で、例では末尾に `Z` が付きます。価格の単位は円です。
 - ブラウザから別オリジンで呼ぶ場合は、フロントエンドのオリジンをバックエンドの `CORS_ORIGINS` に登録します。CORS と Firebase 認証の設定は [README](../README.md#cors-の設定) を参照してください。
 
@@ -14,9 +14,76 @@
 | `GET /api/v1/products/{product_id}` | 不要 | `200`、商品オブジェクト |
 | `POST /api/v1/products` | 必須 | `201`、作成された商品オブジェクト |
 | `POST /api/v1/products/{product_id}/purchase` | 必須 | `201`、購入記録 |
+| `GET /api/v1/me/products` | 必須 | `200`、本人の出品一覧 |
+| `GET /api/v1/me/skills` | 必須 | `200`、本人のスキル出品一覧 |
+| `GET /api/v1/me/purchases` | 必須 | `200`、本人の購入履歴 |
 | `POST /api/v1/ml/price-estimate` | 不要 | `200`、参考価格と価格帯 |
 | `GET /api/v1/ml/similar-products?product_id=...` | 不要 | `200`、推薦方法と商品オブジェクトの配列 |
 | `POST /api/v1/ai/generate-description` | 必須 | `200`、Gemini が生成した説明文の下書き |
+
+## 出品した商品・購入した商品
+
+この節の3つの API は `Authorization: Bearer <Firebase ID token>` が必要で、本文は送りません。検証済みトークンの UID で絞り込んでからページ分割します。受け付けるクエリ項目は `limit`（整数1〜100、既定50）と `offset`（整数0〜2,147,483,647、既定0）だけです。`uid` などの未定義パラメーターは `422` です。
+
+成功時は `200` と JSON 配列です。件数や次ページの URL は含みません。例えば `limit=20&offset=0` の次は `limit=20&offset=20` です。返った件数が `limit` 未満、または次のページが `[]` なら末尾です。新規出品・購入で一覧が更新されたときは、先頭ページから読み直してください。
+
+### GET /api/v1/me/products
+
+例は `GET /api/v1/me/products?limit=20&offset=0` です。[商品一覧・詳細](#商品一覧詳細)と同じ商品オブジェクトを ID 降順で返します。`status` は `available`（販売中）または `sold`（売り切れ）です。価格は現在の出品価格 `price_yen`、出品日時は `created_at` を使います。別のユーザーの出品は含まれません。
+
+### GET /api/v1/me/skills
+
+例は `GET /api/v1/me/skills?limit=20&offset=0` です。本人のスキル出品だけを `created_at` の降順、同時刻なら ID の降順で返します。「出品した商品」ページでは、モノの一覧とは別にこの API を呼びます。認証・ページ分割・エラーはこの節の共通ルールに従います。
+
+```json
+[
+  {
+    "id": 42,
+    "title": "Python の基礎を一緒に学ぶ",
+    "image_path": "skill-photos/example-seller/550e8400-e29b-41d4-a716-446655440000.webp",
+    "price_type": "hourly",
+    "price_yen": 1500,
+    "created_at": "2026-12-07T02:00:00Z",
+    "status": "active",
+    "has_active_requests": true
+  }
+]
+```
+
+- `image_path` は画像がなければ `null` です。`price_type` は `fixed`、`hourly`、`quote` で、見積もりでは `price_yen` が `null` の場合があります。現行の掲載状態は `status: "active"` です。
+- `has_active_requests` は `requested` または `accepted` の依頼が1件でもあるとき `true` です。`true` のときは編集ボタンを無効にし、進行中の依頼がある旨を表示できます。取得後に状態が変わる場合もあるため、`false` のときも PATCH の `409` を処理してください。編集フォームの初期値は詳細 API `GET /api/v1/skills/{id}` から取得します。
+
+### GET /api/v1/me/purchases
+
+例は `GET /api/v1/me/purchases?limit=20&offset=0` です。本人の購入記録を `purchased_at` の降順、同時刻なら購入 ID の降順で返します。
+
+```json
+[
+  {
+    "id": 7,
+    "product_id": 42,
+    "price_yen": 1500,
+    "purchased_at": "2026-12-04T01:00:00Z",
+    "status": "purchased",
+    "product": {
+      "id": 42,
+      "title": "統計学入門",
+      "image_url": null
+    }
+  }
+]
+```
+
+`id` は購入記録の ID です。詳細を開くときは `product_id` を使います。`price_yen` と `purchased_at` は購入記録の価格と日時です。`product.title` と `product.image_url` は結合した商品の現在値です。`status: "purchased"` は保存済みの模擬購入が成立したことを表します。配送や手渡しの進捗を表す値はありません。履歴がなければ `[]` です。
+
+### 履歴 API のエラー例
+
+| 状況 | 応答 |
+| --- | --- |
+| トークンがない | `401`、`{"detail":"Firebase ID token required"}` |
+| トークンが無効・期限切れ | `401`、`{"detail":"Invalid or expired Firebase ID token"}` |
+| `limit=0`、`offset=-1`、`uid=other-user` など | `422`、`detail` 配列の `loc` は例として `["query","limit"]` |
+| 認証・DB の設定不足 | `503`、例として `{"detail":"Database configuration is missing or invalid"}` |
 
 ## スキル・商品編集・お気に入り
 
@@ -25,6 +92,7 @@
 | `GET /api/v1/skills` | 不要 | `200`、スキル配列 |
 | `GET /api/v1/skills/{id}` | 不要 | `200`、スキル |
 | `POST /api/v1/skills` | 必須 | `201`、作成したスキル |
+| `PATCH /api/v1/skills/{id}` | 必須 | `200`、更新後のスキル |
 | `POST /api/v1/skills/{id}/requests` | 必須 | `201`、作成した依頼 |
 | `GET /api/v1/me/skill-requests?role=buyer\|seller` | 必須 | `200`、自分が当事者の依頼配列 |
 | `PATCH /api/v1/skill-requests/{id}` | 必須 | `200`、更新後の依頼 |
@@ -50,9 +118,65 @@
 
 - `title`、`description`、`category` の上限は 120、4,000、60 文字です。空文字は不可。`price_type` は `fixed`（固定）、`hourly`（時間単価）、`quote`（見積もり）。`price_yen` は正の JSON 整数（最大 2,147,483,647）で、`quote` のときだけ省略または `null` にできます。
 - `delivery_mode` は `online`（オンライン）、`on_campus`（学内対面の希望）、`both`（両方）です。提供方法の指定で閲覧者の所属は制限されません。
-- 任意の `duration_minutes` は正の JSON 整数（最大 2,147,483,647）または `null` です。スキルの応答には入力項目に加え `id`、`seller_uid`、`status: "active"`、`created_at`、`updated_at` が含まれます。出品者 UID はトークンから取得します。
+- 画像を指定する場合は、後述の `image_path` を使います。任意の `duration_minutes` は正の JSON 整数（最大 2,147,483,647）または `null` です。スキルの応答には入力項目に加え `id`、`seller_uid`、`status: "active"`、`created_at`、`updated_at` が含まれます。出品者 UID はトークンから取得します。
 - 依頼の本文は `{"message":"初めてですが受講できますか？"}` です。1〜2,000文字のメッセージが必須で、依頼者 UID はトークンから取得します。自分のスキルへの依頼は `403` です。応答と履歴には `id`、`skill_id`、`seller_uid`、`requester_uid`、`message`、`status`、`created_at`、`updated_at`、`skill`（`id`、`title`、`price_type`、`price_yen`）が含まれます。作成時は `requested` です。決済やスキルの価格予測はありません。
 - 状態更新の本文は `{"status":"accepted"}` の形式です。出品者は `requested → accepted / declined`、`accepted → completed` が可能で、依頼者は `requested / accepted → cancelled` が可能です。状態の再設定や終端状態からの更新は `409`、当事者の役割にない操作は `403`、依頼が存在しない場合や当事者以外からの更新は `404` です。
+
+### スキル出品の編集
+
+`PATCH /api/v1/skills/42` に Firebase ID トークンを付け、変更するキーだけを JSON で送ります。
+
+```json
+{
+  "title": "Python の基礎を一緒に学ぶ",
+  "price_type": "quote",
+  "price_yen": null,
+  "duration_minutes": 45,
+  "image_path": null
+}
+```
+
+- 編集可能なキーは `title`、`description`、`category`、`price_type`、`price_yen`、`delivery_mode`、`duration_minutes`、`image_path` です。省略したキーは維持します。`null` で消せるのは `duration_minutes`、`image_path`、見積もり形式の `price_yen` です。固定・時間単価に変更するときは、変更後に正の金額が必要です。出品者 UID や依頼状態は送れません。
+- 成功時は `200` と更新後の [スキルオブジェクト](#スキル出品と依頼)を返します。本人の出品でも、`requested` または `accepted` の依頼が1件でもあれば、全項目の編集を拒否します。編集と依頼作成は同じ出品のロックを取り、依頼に保存する条件が途中で変わらないようにします。
+- 依頼の `status`、`message`、日時は出品編集で変わりません。依頼応答の `skill` は従来どおり `id`、`title`、`price_type`、`price_yen` を含み、これらは保存した条件を返します。追加の `terms` は編集可能な全項目と `source` を含みます。`source: "at_request"` は依頼作成時の条件です。従来の依頼は真の依頼時点の値を復元できないため `source: "legacy_baseline"` を付けます。初回編集までは現在確認できる出品値を返し、初回編集でその直前の値を固定します。
+
+成功時の応答例です。
+
+```json
+{
+  "id": 42,
+  "seller_uid": "example-seller",
+  "title": "Python の基礎を一緒に学ぶ",
+  "description": "初めての方向けに変数と条件分岐を練習します。",
+  "category": "プログラミング",
+  "price_type": "quote",
+  "price_yen": null,
+  "delivery_mode": "both",
+  "duration_minutes": 45,
+  "image_path": null,
+  "status": "active",
+  "created_at": "2026-12-06T02:00:00Z",
+  "updated_at": "2026-12-07T02:00:00Z"
+}
+```
+
+| 状況 | 応答 |
+| --- | --- |
+| トークンがない、無効・期限切れ | `401`、例として `{"detail":"Firebase ID token required"}` |
+| 他人の出品を編集 | `403`、`{"detail":"Only the seller can edit this skill"}` |
+| 対象のスキルが存在しない | `404`、`{"detail":"Skill not found"}` |
+| 進行中の依頼がある | `409`、`{"detail":"Skill has active requests"}` |
+| 空の本文、未定義のキー、不正な ID、値や更新後の料金の不備 | `422`、`detail` は入力エラーの配列 |
+| 他人の画像パスを指定 | `422`、`{"detail":"Skill image must belong to the seller"}` |
+| 認証・DB の設定不足 | `503`、例として `{"detail":"FIREBASE_PROJECT_ID is missing"}` |
+
+### スキル画像
+
+`POST /api/v1/skills` と `PATCH /api/v1/skills/{id}` は任意の `image_path` を受け取ります。スキル作成・編集・一覧・詳細の応答に `image_path` が含まれ、画像がなければ `null` です。
+
+- 1出品につき1枚。例は `skill-photos/example-seller/550e8400-e29b-41d4-a716-446655440000.webp` です。固定の保存先名、出品者 UID、小文字の UUID、`.jpg`・`.png`・`.webp` のいずれかを使います。BE はパスの形式と、UID 部分が検証済みの出品者 UID と一致することを確認します。URL やバケット名は受け付けません。オブジェクトの存在や画像内容は BE では確認しません。
+- FE は同じ Firebase プロジェクトの設定済みバケットに新規パスでアップロードしてから、アップロードした参照の `fullPath` を送ります。更新で `image_path: null` を送ると出品から画像参照を外します。画像の置換や参照解除で古いファイルを削除する処理はありません。
+- 現行の Storage ルールは `product-photos` のみ許可しています。スキル用の [Storage ルール差分案](SKILL_IMAGE_STORAGE.md) の確認・適用前は、画像なしでスキルを出品・編集できます。画像取得権限がない場合にも「写真なし」等の表示へ切り替えます。
 
 ### 商品編集とお気に入り
 
