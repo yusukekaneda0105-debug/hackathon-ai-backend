@@ -1,8 +1,9 @@
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlalchemy import select, update
 
 from app.models import Skill, SkillRequest
 from app.products import (
@@ -21,6 +22,19 @@ DeliveryMode = Literal["online", "on_campus", "both"]
 RequestStatus = Literal["requested", "accepted", "declined", "completed", "cancelled"]
 NextStatus = Literal["accepted", "declined", "completed", "cancelled"]
 RequestRole = Literal["buyer", "seller"]
+SkillTitle = Annotated[str, Field(min_length=1, max_length=120)]
+SkillDescription = Annotated[str, Field(min_length=1, max_length=4000)]
+SkillCategory = Annotated[str, Field(min_length=1, max_length=60)]
+PositiveInteger = Annotated[int, Field(strict=True, gt=0, le=MYSQL_INT_MAX)]
+SkillImagePath = Annotated[
+    str,
+    Field(
+        max_length=255,
+        pattern=r"^skill-photos/[^/\\\x00-\x1f]{1,128}/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.(jpg|png|webp)$",
+    ),
+]
+SnapshotSource = Literal["at_request", "legacy_baseline"]
+ACTIVE_REQUEST_STATUSES = ("requested", "accepted")
 
 REQUEST_ACTIONS = {
     "accepted": ("seller", {"requested"}),
@@ -33,18 +47,38 @@ REQUEST_ACTIONS = {
 class SkillCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    title: str = Field(min_length=1, max_length=120)
-    description: str = Field(min_length=1, max_length=4000)
-    category: str = Field(min_length=1, max_length=60)
+    title: SkillTitle
+    description: SkillDescription
+    category: SkillCategory
     price_type: PriceType
-    price_yen: int | None = Field(default=None, strict=True, gt=0, le=MYSQL_INT_MAX)
+    price_yen: PositiveInteger | None = None
     delivery_mode: DeliveryMode
-    duration_minutes: int | None = Field(default=None, strict=True, gt=0, le=MYSQL_INT_MAX)
+    duration_minutes: PositiveInteger | None = None
+    image_path: SkillImagePath | None = None
 
     @model_validator(mode="after")
     def check_price(self):
         if self.price_type != "quote" and self.price_yen is None:
             raise ValueError("Fixed and hourly skills require price_yen")
+        return self
+
+
+class SkillUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    title: SkillTitle | None = None
+    description: SkillDescription | None = None
+    category: SkillCategory | None = None
+    price_type: PriceType | None = None
+    price_yen: PositiveInteger | None = None
+    delivery_mode: DeliveryMode | None = None
+    duration_minutes: PositiveInteger | None = None
+    image_path: SkillImagePath | None = None
+
+    @model_validator(mode="after")
+    def check_updates(self):
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one field to edit")
         return self
 
 
@@ -79,10 +113,15 @@ class SkillSummary(BaseModel):
     price_yen: int | None
 
 
+class SkillTerms(SkillCreate):
+    source: SnapshotSource
+
+
 class SkillRequestResponse(BaseModel):
     id: int
     skill_id: int
     skill: SkillSummary
+    terms: SkillTerms
     seller_uid: str
     requester_uid: str
     message: str
@@ -91,11 +130,30 @@ class SkillRequestResponse(BaseModel):
     updated_at: UTCDateTime
 
 
+def skill_terms(skill: Skill, source: SnapshotSource) -> SkillTerms:
+    fields = SkillCreate.model_validate(skill, from_attributes=True).model_dump()
+    return SkillTerms(source=source, **fields)
+
+
+def verify_image_owner(image_path: str | None, uid: str) -> None:
+    # The schema only accepts a path under skill-photos/{uid}/ in the configured bucket.
+    if image_path is not None and image_path.split("/")[1] != uid:
+        raise HTTPException(422, "Skill image must belong to the seller")
+
+
 def describe_request(request: SkillRequest, skill: Skill) -> SkillRequestResponse:
+    terms = (
+        SkillTerms.model_validate(request.skill_snapshot)
+        if request.skill_snapshot is not None
+        else skill_terms(skill, "legacy_baseline")
+    )
     return SkillRequestResponse(
         id=request.id,
         skill_id=request.skill_id,
-        skill=SkillSummary.model_validate(skill),
+        skill=SkillSummary(
+            id=skill.id, title=terms.title, price_type=terms.price_type, price_yen=terms.price_yen
+        ),
+        terms=terms,
         seller_uid=skill.seller_uid,
         requester_uid=request.requester_uid,
         message=request.message,
@@ -125,10 +183,59 @@ async def get_skill(skill_id: ProductID, session: Session):
 
 @router.post("/skills", response_model=SkillResponse, status_code=201)
 async def create_skill(body: SkillCreate, user: AuthenticatedUser, session: Session):
+    verify_image_owner(body.image_path, user.uid)
     skill = Skill(seller_uid=user.uid, **body.model_dump())
     async with session.begin():
         await ensure_user(session, user)
         session.add(skill)
+    return skill
+
+
+@router.patch("/skills/{skill_id}", response_model=SkillResponse)
+async def update_skill(
+    skill_id: ProductID, body: SkillUpdate, user: AuthenticatedUser, session: Session
+):
+    async with session.begin():
+        # Request creation takes the same skill lock before reading its terms.
+        skill = await session.get(Skill, skill_id, with_for_update=True)
+        if skill is None:
+            raise HTTPException(404, "Skill not found")
+        if skill.seller_uid != user.uid:
+            raise HTTPException(403, "Only the seller can edit this skill")
+
+        active_request = (
+            select(SkillRequest.id)
+            .where(SkillRequest.skill_id == skill.id, SkillRequest.status.in_(ACTIVE_REQUEST_STATUSES))
+            .limit(1)
+            .with_for_update()
+        )
+        if await session.scalar(active_request) is not None:
+            raise HTTPException(409, "Skill has active requests")
+
+        updates = body.model_dump(exclude_unset=True)
+        current = SkillCreate.model_validate(skill, from_attributes=True).model_dump()
+        try:
+            updated = SkillCreate.model_validate(current | updates)
+        except ValidationError as exc:
+            errors = [
+                {**error, "loc": ("body", *error["loc"])}
+                for error in exc.errors(include_context=False, include_url=False)
+            ]
+            raise RequestValidationError(errors) from exc
+        verify_image_owner(updated.image_path, user.uid)
+
+        # Older requests have no historical snapshot. Preserve their pre-edit baseline
+        # without changing the request status, message or timestamps.
+        await session.execute(
+            update(SkillRequest)
+            .where(SkillRequest.skill_id == skill.id, SkillRequest.skill_snapshot.is_(None))
+            .values(
+                skill_snapshot=skill_terms(skill, "legacy_baseline").model_dump(),
+                updated_at=SkillRequest.updated_at,
+            )
+        )
+        for field in updates:
+            setattr(skill, field, getattr(updated, field))
     return skill
 
 
@@ -140,14 +247,19 @@ async def create_skill_request(
     session: Session,
 ):
     async with session.begin():
-        skill = await session.get(Skill, skill_id)
+        skill = await session.get(Skill, skill_id, with_for_update=True)
         if skill is None:
             raise HTTPException(404, "Skill not found")
         if skill.seller_uid == user.uid:
             raise HTTPException(403, "You cannot request your own skill")
 
         await ensure_user(session, user)
-        request = SkillRequest(skill_id=skill.id, requester_uid=user.uid, message=body.message)
+        request = SkillRequest(
+            skill_id=skill.id,
+            requester_uid=user.uid,
+            message=body.message,
+            skill_snapshot=skill_terms(skill, "at_request").model_dump(),
+        )
         session.add(request)
     return describe_request(request, skill)
 
