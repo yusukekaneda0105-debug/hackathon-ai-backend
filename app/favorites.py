@@ -27,7 +27,7 @@ async def list_favorites(
     statement = (
         select(Product)
         .join(ProductFavorite)
-        .where(ProductFavorite.user_uid == user.uid)
+        .where(ProductFavorite.user_uid == user.uid, Product.withdrawn_at.is_(None))
         .order_by(ProductFavorite.created_at.desc(), ProductFavorite.product_id.desc())
         .limit(limit)
         .offset(offset)
@@ -38,7 +38,8 @@ async def list_favorites(
 @router.put("/products/{product_id}/favorite", status_code=204)
 async def add_favorite(product_id: ProductID, user: AuthenticatedUser, session: Session):
     async with session.begin():
-        if await session.get(Product, product_id) is None:
+        product = await session.get(Product, product_id)
+        if product is None or product.withdrawn_at is not None:
             raise HTTPException(404, "Product not found")
         await ensure_user(session, user)
         statement = insert(ProductFavorite).values(user_uid=user.uid, product_id=product_id)

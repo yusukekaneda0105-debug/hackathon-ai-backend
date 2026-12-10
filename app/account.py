@@ -48,7 +48,7 @@ async def list_my_products(
 ):
     statement = (
         select(Product)
-        .where(Product.seller_uid == user.uid)
+        .where(Product.seller_uid == user.uid, Product.withdrawn_at.is_(None))
         .order_by(Product.id.desc())
         .limit(page.limit)
         .offset(page.offset)
