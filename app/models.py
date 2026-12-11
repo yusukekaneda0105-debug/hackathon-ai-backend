@@ -1,6 +1,8 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON, CheckConstraint, Computed, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -46,6 +48,9 @@ class Product(Base):
     price_yen: Mapped[int]
     image_url: Mapped[str | None] = mapped_column(String(2083))
     status: Mapped[str] = mapped_column(String(9), default="available")
+    delivery_methods: Mapped[list[str]] = mapped_column(
+        JSON(), server_default=text("(JSON_ARRAY('campus_meetup'))")
+    )
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
     withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True)
@@ -66,6 +71,42 @@ class Purchase(Base):
     )
     purchased_at: Mapped[datetime] = mapped_column(default=utc_now)
     price_yen: Mapped[int]
+
+
+class ProductPurchaseRequest(Base):
+    __tablename__ = "product_purchase_requests"
+    __table_args__ = (
+        UniqueConstraint("pending_product_id", name="uq_product_purchase_requests_pending"),
+        UniqueConstraint("purchase_id", name="uq_product_purchase_requests_purchase"),
+        CheckConstraint(
+            "status IN ('pending', 'purchased', 'rejected', 'cancelled')",
+            name="ck_product_purchase_requests_status",
+        ),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    buyer_uid: Mapped[str] = mapped_column(
+        String(128, collation="utf8mb4_0900_bin"), ForeignKey("users.firebase_uid")
+    )
+    purchase_id: Mapped[int | None] = mapped_column(ForeignKey("purchases.id"))
+    price_yen: Mapped[int]
+    requested_methods: Mapped[list[str]] = mapped_column(JSON())
+    selected_method: Mapped[str | None] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(9), default="pending")
+    pending_product_id: Mapped[int | None] = mapped_column(
+        Integer, Computed("CASE WHEN status = 'pending' THEN product_id ELSE NULL END", persisted=True)
+    )
+    shipping_destination: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    shipping_parcel: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    shipping_quote: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    shipping_status: Mapped[str | None] = mapped_column(String(24))
+    mock_tracking_number: Mapped[str | None] = mapped_column(String(32))
+    settlement: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime())
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
 
 
 class Skill(Base):
@@ -128,3 +169,33 @@ class ProductFavorite(Base):
     )
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"), primary_key=True)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+
+class SkillFavorite(Base):
+    __tablename__ = "skill_favorites"
+    __table_args__ = {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"}
+
+    user_uid: Mapped[str] = mapped_column(
+        String(128, collation="utf8mb4_0900_bin"), ForeignKey("users.firebase_uid"), primary_key=True
+    )
+    skill_id: Mapped[int] = mapped_column(ForeignKey("skills.id"), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+
+
+class TradeNotification(Base):
+    __tablename__ = "trade_notifications"
+    __table_args__ = (
+        UniqueConstraint("kind", "request_id", "event", name="uq_trade_notifications_event"),
+        Index("ix_trade_notifications_recipient_unread", "recipient_uid", "read_at"),
+        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4"},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    recipient_uid: Mapped[str] = mapped_column(
+        String(128, collation="utf8mb4_0900_bin"), ForeignKey("users.firebase_uid")
+    )
+    kind: Mapped[str] = mapped_column(String(8))
+    request_id: Mapped[int]
+    event: Mapped[str] = mapped_column(String(24))
+    created_at: Mapped[datetime] = mapped_column(default=utc_now)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime())

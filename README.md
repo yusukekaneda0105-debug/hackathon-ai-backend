@@ -49,11 +49,11 @@ curl -i -X OPTIONS http://localhost:8081/api/v1/products \
 curl -i http://localhost:8081/health
 curl -i http://localhost:8081/api/v1/products
 curl -i http://localhost:8081/api/v1/products/2147483647
-curl -i -X POST http://localhost:8081/api/v1/products/1/purchase
+curl -i http://localhost:8081/api/v1/me/purchase-requests?role=buyer
 docker compose exec api alembic current
 ```
 
-初回起動時は順に `200` と `{"status":"ok"}`、`200` と空の一覧 `[]`、`404`、`401`、マイグレーション `0002_skills_and_favorites (head)` が期待されます。初期商品は投入されません。スキル依頼・商品編集・お気に入りは [API 契約書](docs/API_CONTRACT.md#スキル商品編集お気に入り) から確認できます。
+初回起動時は順に `200` と `{"status":"ok"}`、`200` と空の一覧 `[]`、`404`、`401`、マイグレーション `0007_trade_notifications (head)` が期待されます。初期商品は投入されません。スキル依頼・商品編集・お気に入りは [API 契約書](docs/API_CONTRACT.md#スキル商品編集お気に入り) から確認できます。
 
 出品と購入は、既存の Firebase Authentication にログインした架空のデモアカウント2つで確認します。API の操作画面の **Authorize** に、フロントエンドでログインしたアカウントから取得した Firebase ID トークン（Firebase SDK の `getIdToken()` の戻り値）を貼り付けます。値の先頭に `Bearer` を付ける必要はありません。
 
@@ -69,10 +69,21 @@ docker compose exec api alembic current
    }
    ```
 
-2. 同じトークンで `POST /api/v1/products/{product_id}/purchase` に控えた ID を入れ、本文を空にするか `{}` を送ります。自己購入は `403` になります。
-3. **Authorize** で購入者のトークンに切り替え、同じ商品を購入します。初回は `201`、再度実行すると `409` です。`GET /api/v1/products/{product_id}` で `status` が `sold` になっていることを確認できます。
+2. **Authorize** で購入者のトークンに切り替え、`POST /api/v1/products/{product_id}/purchase-requests` に `{"requested_methods":["campus_meetup"]}` を送ります。応答は `201` と依頼 ID です。
+3. 出品者のトークンに戻し、`PATCH /api/v1/purchase-requests/{request_id}` に `{"action":"approve","selected_method":"campus_meetup"}` を送ります。応答は `200`、取引は `purchased` になり、商品詳細で `status: "sold"` を確認できます。
+
+配送の見積と確定送料に差を付けるには、ローカル `.env` の `MOCK_SHIPPING_RATES_JSON` を `'{"confirmation_adjustment_yen":75}'` に設定し、API を再起動します。画像や住所は架空のデモデータを使います。受け取り方法、手数料、模擬配送の進め方は [API 契約書](docs/API_CONTRACT.md#モノの模擬購入依頼) を参照してください。
 
 トークンと `.env` は Git や共有ログに載せないでください。サーバーの検証に必要なのは Firebase プロジェクト ID と Google の公開鍵への HTTPS 接続です。有効期限内のトークンについて、Firebase 上での個別の失効やアカウント無効化は照会していません。
+
+### 購入依頼の自動テスト
+
+このテストはテスト用の取引を DB に作成します。検証用のローカル Compose をプロジェクト名 `recampus-test` で起動した場合の実行例です。
+
+```sh
+docker compose -p recampus-test cp tests api:/app/tests
+docker compose -p recampus-test exec api python -m unittest discover -s tests -v
+```
 
 ## 機械学習
 
