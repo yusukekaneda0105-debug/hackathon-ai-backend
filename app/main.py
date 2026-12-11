@@ -8,6 +8,7 @@ from app.account import router as account_router
 from app.ai import router as ai_router
 from app.favorites import router as favorites_router
 from app.ml.routes import router as ml_router
+from app.notifications import router as notifications_router
 from app.products import router as products_router
 from app.purchase_requests import router as purchase_requests_router
 from app.skills import router as skills_router
@@ -49,6 +50,7 @@ app.add_middleware(
 
 app.include_router(products_router)
 app.include_router(account_router)
+app.include_router(notifications_router)
 app.include_router(purchase_requests_router)
 app.include_router(skills_router)
 app.include_router(favorites_router)

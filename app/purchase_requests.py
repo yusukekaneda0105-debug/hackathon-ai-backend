@@ -6,13 +6,14 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from sqlalchemy import select
 
 from app.account import Pagination, PurchasedProduct
-from app.models import Product, ProductPurchaseRequest, Purchase
+from app.models import Product, ProductPurchaseRequest, Purchase, utc_now
+from app.notifications import notify
 from app.products import (
     AuthenticatedUser, DeliveryMethods, ProductID, Session, UTCDateTime, ensure_user,
     pending_purchase_request,
 )
 from app.shipping import (
-    DeliveryMethod, Destination, MockShippingStatus, Parcel, ShippingProvider, ShippingQuote,
+    DEMO_PARCEL, DeliveryMethod, Destination, MockShippingStatus, Parcel, ShippingProvider, ShippingQuote,
     ShippingUnavailable, get_shipping_provider,
 )
 
@@ -20,6 +21,14 @@ router = APIRouter(prefix="/api/v1", tags=["purchase requests"])
 Provider = Annotated[ShippingProvider, Depends(get_shipping_provider)]
 TradeStatus = Literal["pending", "purchased", "rejected", "cancelled"]
 Role = Literal["buyer", "seller"]
+FulfillmentStatus = Literal[
+    "awaiting_campus_meetup", "awaiting_campus_box", "awaiting_shipping", "completed"
+]
+APPROVED_NEXT_STEP = {
+    "campus_meetup": "awaiting_campus_meetup",
+    "campus_box": "awaiting_campus_box",
+    "shipping": "awaiting_shipping",
+}
 NEXT_SHIPPING_STATUS = {
     "mock_label_created": "mock_in_transit",
     "mock_in_transit": "mock_delivered",
@@ -31,15 +40,11 @@ class CreateRequest(BaseModel):
 
     requested_methods: DeliveryMethods
     shipping_destination: Destination | None = None
-    shipping_parcel: Parcel | None = None
 
     @model_validator(mode="after")
     def check_shipping(self):
-        if "shipping" in self.requested_methods:
-            if self.shipping_destination is None or self.shipping_parcel is None:
-                raise ValueError("Shipping requires a destination and parcel")
-        elif self.shipping_destination is not None or self.shipping_parcel is not None:
-            raise ValueError("Shipping details require shipping as a requested method")
+        if ("shipping" in self.requested_methods) != (self.shipping_destination is not None):
+            raise ValueError("Provide shipping_destination only when requesting shipping")
         return self
 
 
@@ -65,6 +70,7 @@ class UpdateShipping(BaseModel):
 class TradePage(Pagination):
     role: Role
     active_only: bool = False
+    completed_only: bool = False
 
 
 class Fees(BaseModel):
@@ -93,11 +99,12 @@ class TradeResponse(BaseModel):
     estimates: list[Fees]
     settlement: Fees | None
     shipping_destination: Destination | None
-    shipping_parcel: Parcel | None
     quoted_shipping_yen: int | None
     confirmed_shipping_yen: int | None
     mock_tracking_number: str | None
     shipping_status: MockShippingStatus | None
+    fulfillment_status: FulfillmentStatus | None
+    completed_at: UTCDateTime | None
     created_at: UTCDateTime
     updated_at: UTCDateTime
 
@@ -123,6 +130,9 @@ def describe_trade(trade: ProductPurchaseRequest, product: Product) -> TradeResp
             for method in trade.requested_methods
         ]
     settled = Fees.model_validate(trade.settlement) if trade.settlement is not None else None
+    fulfillment = APPROVED_NEXT_STEP.get(trade.selected_method)
+    if trade.completed_at is not None or trade.shipping_status == "mock_delivered":
+        fulfillment = "completed"
     settlement_status = {"pending": "estimated", "purchased": "mock_settled"}
     return TradeResponse(
         id=trade.id, product_id=product.id, product=PurchasedProduct.model_validate(product),
@@ -131,11 +141,12 @@ def describe_trade(trade: ProductPurchaseRequest, product: Product) -> TradeResp
         purchase_id=trade.purchase_id, price_yen=trade.price_yen,
         settlement_status=settlement_status.get(trade.status, "none"),
         estimates=estimates, settlement=settled, shipping_destination=trade.shipping_destination,
-        shipping_parcel=trade.shipping_parcel, quoted_shipping_yen=estimated_shipping,
+        quoted_shipping_yen=estimated_shipping,
         confirmed_shipping_yen=(
             settled.seller_shipping_cost_yen if settled and trade.selected_method == "shipping" else None
         ),
         mock_tracking_number=trade.mock_tracking_number, shipping_status=trade.shipping_status,
+        fulfillment_status=fulfillment, completed_at=trade.completed_at,
         created_at=trade.created_at, updated_at=trade.updated_at,
     )
 
@@ -161,9 +172,9 @@ async def create_purchase_request(
             raise HTTPException(409, "Product has a pending purchase request")
 
         quote = None
-        if body.shipping_destination is not None and body.shipping_parcel is not None:
+        if body.shipping_destination is not None:
             try:
-                quote = asdict(provider.quote(body.shipping_destination, body.shipping_parcel))
+                quote = asdict(provider.quote(body.shipping_destination, DEMO_PARCEL))
             except ShippingUnavailable as exc:
                 raise HTTPException(503, "Mock shipping provider unavailable") from exc
         await ensure_user(session, user)
@@ -172,6 +183,8 @@ async def create_purchase_request(
             shipping_quote=quote, **body.model_dump(),
         )
         session.add(trade)
+        await session.flush()
+        notify(session, product.seller_uid, "product", trade.id, "requested")
     return describe_trade(trade, product)
 
 
@@ -179,6 +192,8 @@ async def create_purchase_request(
 async def list_my_purchase_requests(
     user: AuthenticatedUser, session: Session, page: Annotated[TradePage, Query()],
 ):
+    if page.active_only and page.completed_only:
+        raise HTTPException(422, "Choose either active_only or completed_only")
     participant = ProductPurchaseRequest.buyer_uid if page.role == "buyer" else Product.seller_uid
     statement = (
         select(ProductPurchaseRequest, Product)
@@ -189,9 +204,33 @@ async def list_my_purchase_requests(
         .offset(page.offset)
     )
     if page.active_only:
-        active_delivery = ProductPurchaseRequest.shipping_status.in_(tuple(NEXT_SHIPPING_STATUS))
-        statement = statement.where((ProductPurchaseRequest.status == "pending") | active_delivery)
+        awaiting_fulfillment = (
+            (ProductPurchaseRequest.status == "purchased")
+            & ProductPurchaseRequest.completed_at.is_(None)
+            & ProductPurchaseRequest.shipping_status.is_distinct_from("mock_delivered")
+        )
+        statement = statement.where((ProductPurchaseRequest.status == "pending") | awaiting_fulfillment)
+    if page.completed_only:
+        statement = statement.where(
+            ProductPurchaseRequest.completed_at.is_not(None)
+            | (ProductPurchaseRequest.shipping_status == "mock_delivered")
+        )
     return [describe_trade(trade, product) for trade, product in await session.execute(statement)]
+
+
+@router.get("/purchase-requests/{request_id}", response_model=TradeResponse)
+async def get_purchase_request(request_id: ProductID, user: AuthenticatedUser, session: Session):
+    statement = (
+        select(ProductPurchaseRequest, Product).join(Product)
+        .where(
+            ProductPurchaseRequest.id == request_id,
+            (ProductPurchaseRequest.buyer_uid == user.uid) | (Product.seller_uid == user.uid),
+        )
+    )
+    row = (await session.execute(statement)).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Purchase request not found")
+    return describe_trade(*row)
 
 
 async def lock_trade(
@@ -229,7 +268,8 @@ async def approve_trade(
         try:
             shipment = provider.arrange(
                 trade.id, Destination.model_validate(trade.shipping_destination),
-                Parcel.model_validate(trade.shipping_parcel), ShippingQuote(**trade.shipping_quote),
+                Parcel.model_validate(trade.shipping_parcel) if trade.shipping_parcel else DEMO_PARCEL,
+                ShippingQuote(**trade.shipping_quote),
             )
         except ShippingUnavailable as exc:
             raise HTTPException(503, "Mock shipping provider unavailable") from exc
@@ -264,9 +304,12 @@ async def update_purchase_request(
 
         if body.action == "approve":
             await approve_trade(trade, product, body.selected_method, session, provider)
+            notify(session, trade.buyer_uid, "product", trade.id, "accepted")
         else:
             trade.status = "cancelled" if body.action == "cancel" else "rejected"
             clear_shipping_details(trade)
+            recipient_uid = product.seller_uid if body.action == "cancel" else trade.buyer_uid
+            notify(session, recipient_uid, "product", trade.id, trade.status)
     return describe_trade(trade, product)
 
 
@@ -281,4 +324,26 @@ async def update_mock_shipping(
         if NEXT_SHIPPING_STATUS.get(trade.shipping_status) != body.status:
             raise HTTPException(409, "Invalid mock shipping status transition")
         trade.shipping_status = body.status
+        if body.status == "mock_delivered":
+            trade.completed_at = utc_now()
+        notify(session, trade.buyer_uid, "product", trade.id, body.status)
+    return describe_trade(trade, product)
+
+
+@router.patch("/purchase-requests/{request_id}/complete", response_model=TradeResponse)
+async def complete_campus_fulfillment(
+    request_id: ProductID, user: AuthenticatedUser, session: Session,
+):
+    async with session.begin():
+        trade, product = await lock_trade(session, request_id, user.uid)
+        if user.uid != trade.buyer_uid:
+            raise HTTPException(403, "This action is not allowed for your role")
+        if (
+            trade.status != "purchased"
+            or trade.selected_method not in {"campus_meetup", "campus_box"}
+            or trade.completed_at is not None
+        ):
+            raise HTTPException(409, "Purchase is not awaiting campus receipt")
+        trade.completed_at = utc_now()
+        notify(session, product.seller_uid, "product", trade.id, "completed")
     return describe_trade(trade, product)

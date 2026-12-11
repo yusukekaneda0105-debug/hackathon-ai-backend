@@ -25,6 +25,10 @@ class Parcel(BaseModel):
     height_cm: Annotated[int, Field(strict=True, ge=1, le=200)]
 
 
+# Server-owned parcel used by the demo. The API never accepts dimensions.
+DEMO_PARCEL = Parcel(weight_grams=1000, length_cm=20, width_cm=10, height_cm=10)
+
+
 class MockRates(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     base_yen: int = Field(default=300, ge=0, le=MAX_RATE_YEN)

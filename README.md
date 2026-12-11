@@ -53,7 +53,7 @@ curl -i http://localhost:8081/api/v1/me/purchase-requests?role=buyer
 docker compose exec api alembic current
 ```
 
-初回起動時は順に `200` と `{"status":"ok"}`、`200` と空の一覧 `[]`、`404`、`401`、マイグレーション `0006_purchase_requests (head)` が期待されます。初期商品は投入されません。スキル依頼・商品編集・お気に入りは [API 契約書](docs/API_CONTRACT.md#スキル商品編集お気に入り) から確認できます。
+初回起動時は順に `200` と `{"status":"ok"}`、`200` と空の一覧 `[]`、`404`、`401`、マイグレーション `0007_trade_notifications (head)` が期待されます。初期商品は投入されません。スキル依頼・商品編集・お気に入りは [API 契約書](docs/API_CONTRACT.md#スキル商品編集お気に入り) から確認できます。
 
 出品と購入は、既存の Firebase Authentication にログインした架空のデモアカウント2つで確認します。API の操作画面の **Authorize** に、フロントエンドでログインしたアカウントから取得した Firebase ID トークン（Firebase SDK の `getIdToken()` の戻り値）を貼り付けます。値の先頭に `Bearer` を付ける必要はありません。
 

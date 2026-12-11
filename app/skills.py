@@ -5,7 +5,8 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select, update
 
-from app.models import Skill, SkillRequest, utc_now
+from app.models import Skill, SkillRequest
+from app.notifications import notify, utc_now
 from app.products import (
     MYSQL_INT_MAX,
     AuthenticatedUser,
@@ -291,6 +292,8 @@ async def create_skill_request(
             skill_snapshot=skill_terms(skill, "at_request").model_dump(),
         )
         session.add(request)
+        await session.flush()
+        notify(session, skill.seller_uid, "skill", request.id, "requested")
     return describe_request(request, skill)
 
 
@@ -300,9 +303,12 @@ async def list_skill_requests(
     user: AuthenticatedUser,
     session: Session,
     active_only: bool = False,
+    completed_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=MYSQL_INT_MAX)] = 0,
 ):
+    if active_only and completed_only:
+        raise HTTPException(422, "Choose either active_only or completed_only")
     participant = SkillRequest.requester_uid if role == "buyer" else Skill.seller_uid
     statement = (
         select(SkillRequest, Skill)
@@ -314,7 +320,24 @@ async def list_skill_requests(
     )
     if active_only:
         statement = statement.where(SkillRequest.status.in_(ACTIVE_REQUEST_STATUSES))
+    if completed_only:
+        statement = statement.where(SkillRequest.status == "completed")
     return [describe_request(request, skill) for request, skill in await session.execute(statement)]
+
+
+@router.get("/skill-requests/{request_id}", response_model=SkillRequestResponse)
+async def get_skill_request(request_id: ProductID, user: AuthenticatedUser, session: Session):
+    statement = (
+        select(SkillRequest, Skill).join(Skill)
+        .where(
+            SkillRequest.id == request_id,
+            (SkillRequest.requester_uid == user.uid) | (Skill.seller_uid == user.uid),
+        )
+    )
+    row = (await session.execute(statement)).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Skill request not found")
+    return describe_request(*row)
 
 
 @router.patch("/skill-requests/{request_id}", response_model=SkillRequestResponse)
@@ -340,4 +363,7 @@ async def update_skill_request(
         if request.status not in valid_statuses:
             raise HTTPException(409, "Invalid skill request status transition")
         request.status = body.status
+        recipient_uid = skill.seller_uid if role == "buyer" else request.requester_uid
+        event = "rejected" if body.status == "declined" else body.status
+        notify(session, recipient_uid, "skill", request.id, event)
     return describe_request(request, skill)

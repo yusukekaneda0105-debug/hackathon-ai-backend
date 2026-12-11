@@ -20,7 +20,7 @@ from app.shipping import (
 
 DESTINATION = {"postal_code": "1000000", "address_line": "架空の配送先"}
 PARCEL = {"weight_grams": 1000, "length_cm": 20, "width_cm": 10, "height_cm": 10}
-SHIPPING_DETAILS = {"shipping_destination": DESTINATION, "shipping_parcel": PARCEL}
+SHIPPING_DETAILS = {"shipping_destination": DESTINATION}
 
 
 def stub_user(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
@@ -105,6 +105,7 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settled["confirmed_shipping_yen"], 535)
         self.assertEqual(settled["settlement"]["seller_proceeds_yen"], 1266)
         self.assertEqual(settled["shipping_status"], "mock_label_created")
+        self.assertEqual(settled["fulfillment_status"], "awaiting_shipping")
         self.assertTrue(settled["mock_tracking_number"].startswith("MOCK-"))
         sale = (await self.call("GET", "/me/purchases", 200, self.buyer))[0]
         self.assertEqual((sale["id"], sale["price_yen"]), (settled["purchase_id"], 2001))
@@ -113,7 +114,15 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         await self.call("PATCH", route + "/shipping", 409, self.seller, json={"status": "mock_delivered"})
         await self.call("PATCH", route + "/shipping", 403, self.buyer, json={"status": "mock_in_transit"})
         await self.call("PATCH", route + "/shipping", 200, self.seller, json={"status": "mock_in_transit"})
-        await self.call("PATCH", route + "/shipping", 200, self.seller, json={"status": "mock_delivered"})
+        done = await self.call("PATCH", route + "/shipping", 200, self.seller, json={"status": "mock_delivered"})
+        self.assertEqual(done["fulfillment_status"], "completed")
+        self.assertIsNotNone(done["completed_at"])
+        history = await self.call("GET", "/me/purchase-requests?role=buyer&completed_only=true", 200, self.buyer)
+        self.assertEqual(history[0]["confirmed_shipping_yen"], 535)
+        self.assertEqual(await self.call("GET", route, 200, self.seller), done)
+        await self.call("GET", route, 404, self.other)
+        notices = await self.call("GET", "/me/notifications", 200, self.buyer)
+        self.assertEqual([n["event"] for n in notices], ["mock_delivered", "mock_in_transit", "accepted"])
         self.assertEqual(await self.call("GET", "/me/purchase-requests?role=buyer&active_only=true", 200, self.buyer), [])
 
     async def test_invalid_requests_cancellation_rejection_and_box(self):
@@ -130,6 +139,7 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
             {"requested_methods": ["campus_meetup"]},
             {"requested_methods": ["campus_box", "campus_box"]},
             {"requested_methods": ["shipping"]},
+            {"requested_methods": ["shipping"], **SHIPPING_DETAILS, "shipping_parcel": PARCEL},
             {**body, **SHIPPING_DETAILS},
         ):
             await self.call("POST", url + "/purchase-requests", 422, self.buyer, json=invalid)
@@ -150,10 +160,23 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         settled = await self.call("PATCH", f"/purchase-requests/{trade['id']}", 200, self.seller,
                                   json={"action": "approve", "selected_method": "campus_box"})
         self.assertIsNone(settled["shipping_destination"])
-        self.assertIsNone(settled["shipping_parcel"])
+        self.assertNotIn("shipping_parcel", settled)
         self.assertIsNone(settled["confirmed_shipping_yen"])
         self.assertEqual(settled["settlement"]["buyer_total_yen"], 2100)
         self.assertEqual(settled["settlement"]["seller_proceeds_yen"], 1700)
+        self.assertEqual(settled["fulfillment_status"], "awaiting_campus_box")
+        complete_url = f"/purchase-requests/{trade['id']}/complete"
+        await self.call("PATCH", complete_url, 403, self.seller)
+        active = await self.call("GET", "/me/purchase-requests?role=buyer&active_only=true", 200, self.buyer)
+        self.assertEqual([item["id"] for item in active], [trade["id"]])
+        done = await self.call("PATCH", complete_url, 200, self.buyer)
+        self.assertEqual(done["fulfillment_status"], "completed")
+        await self.call("PATCH", complete_url, 409, self.buyer)
+        self.assertEqual(await self.call("GET", "/me/purchase-requests?role=buyer&active_only=true", 200, self.buyer), [])
+        notices = await self.call("GET", "/me/notifications", 200, self.seller)
+        self.assertEqual([n["event"] for n in notices], ["completed", "requested", "requested", "cancelled", "requested"])
+        self.assertEqual([n["event"] for n in await self.call("GET", "/me/notifications", 200, self.buyer)],
+                         ["accepted", "rejected"])
         await self.call("POST", url + "/purchase-requests", 409, self.other, json=body)
 
     async def test_provider_failure_preserves_pending_request(self):
@@ -172,6 +195,8 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.call("GET", "/me/purchases", 200, self.buyer), [])
         listed = (await self.call("GET", "/me/purchase-requests?role=buyer", 200, self.buyer))[0]
         self.assertEqual(listed["status"], "pending")
+        self.assertEqual(await self.call("GET", "/me/notifications/unread-count", 200, self.buyer),
+                         {"unread_count": 0})
         self.assertEqual((await self.call("GET", f"/products/{product['id']}", 200))["status"], "available")
         await self.call("PATCH", route, 200, self.seller, json=action)
 
@@ -195,6 +220,11 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(response.status_code for response in updated), [200, 409])
         settled = next(response.json() for response in updated if response.status_code == 200)
         self.assertEqual(settled["settlement"]["seller_proceeds_yen"], 1800)
+        self.assertEqual(settled["fulfillment_status"], "awaiting_campus_meetup")
+        notices = await self.call("GET", "/me/notifications", 200, trade["buyer_uid"])
+        self.assertEqual([n["event"] for n in notices], ["accepted"])
+        completed = await self.call("PATCH", f"/purchase-requests/{trade['id']}/complete", 200, trade["buyer_uid"])
+        self.assertEqual(completed["fulfillment_status"], "completed")
         async with database_engine().connect() as conn:
             self.assertEqual(await conn.scalar(select(func.count()).select_from(Purchase)
                                                .where(Purchase.product_id == product["id"])), 1)
@@ -217,3 +247,65 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
             await self.call("PATCH", f"/skill-requests/{item['id']}", 200, self.seller, json={"status": status})
         self.assertEqual(await self.call("GET", "/me/skill-requests?role=buyer&active_only=true", 200, self.buyer), [])
         self.assertEqual(len(await self.call("GET", "/me/skill-requests?role=buyer", 200, self.buyer)), 1)
+        completed = await self.call("GET", "/me/skill-requests?role=buyer&completed_only=true", 200, self.buyer)
+        self.assertEqual(completed[0], await self.call("GET", f"/skill-requests/{item['id']}", 200, self.seller))
+        await self.call("GET", f"/skill-requests/{item['id']}", 404, self.other)
+        for expected, user in ((["requested"], self.seller), (["completed", "accepted"], self.buyer)):
+            notices = await self.call("GET", "/me/notifications", 200, user)
+            self.assertEqual([n["event"] for n in notices], expected)
+            self.assertTrue(all(n["kind"] == "skill" and n["request_id"] == item["id"] for n in notices))
+
+        for actor, action, recipient, event in (
+            (self.buyer, "cancelled", self.seller, "cancelled"),
+            (self.seller, "declined", self.buyer, "rejected"),
+        ):
+            extra = await self.call("POST", f"/skills/{skill['id']}/requests", 201, self.buyer,
+                                    json={"message": "確認用"})
+            await self.call("PATCH", f"/skill-requests/{extra['id']}", 200, actor, json={"status": action})
+            notice = (await self.call("GET", "/me/notifications?limit=1", 200, recipient))[0]
+            self.assertEqual((notice["request_id"], notice["event"]), (extra["id"], event))
+
+    async def test_notification_unread_count_and_idempotent_read(self):
+        product = await self.product()
+        await self.create(product, ["campus_meetup"])
+        route = "/me/notifications"
+        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.buyer), {"unread_count": 0})
+        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.seller), {"unread_count": 1})
+        notice = (await self.call("GET", route + "?unread_only=true", 200, self.seller))[0]
+        self.assertIsNone(notice["read_at"])
+        self.assertEqual(await self.call("GET", route + "?offset=1", 200, self.seller), [])
+        read_route = f"{route}/{notice['id']}/read"
+        await self.call("PATCH", read_route, 404, self.buyer)
+        await self.call("GET", route, 401)
+        read = await self.call("PATCH", read_route, 200, self.seller)
+        self.assertIsNotNone(read["read_at"])
+        self.assertEqual(await self.call("PATCH", read_route, 200, self.seller), read)
+        self.assertEqual(await self.call("GET", route + "?unread_only=true", 200, self.seller), [])
+        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.seller), {"unread_count": 0})
+        self.assertEqual(await self.call("GET", route, 200, self.seller), [read])
+
+    async def test_favorites_are_private_and_exclude_own_or_withdrawn_listings(self):
+        product = await self.product()
+        skill = await self.call("POST", "/skills", 201, self.seller, json={
+            "title": "架空のスキル", "description": "動作確認", "category": "study",
+            "delivery_mode": "online", "price_type": "quote",
+        })
+        for kind, item, listing in (
+            ("products", product, "/me/favorites"),
+            ("skills", skill, "/me/favorites/skills"),
+        ):
+            item_path = f"/{kind}/{item['id']}"
+            favorite = item_path + "/favorite"
+            await self.call("PUT", favorite, 403, self.seller)
+            for _ in range(2):
+                await self.call("PUT", favorite, 204, self.buyer)
+            found = await self.call("GET", listing, 200, self.buyer)
+            self.assertEqual([x["id"] for x in found], [item["id"]])
+            self.assertEqual(await self.call("GET", listing, 200, self.other), [])
+            for _ in range(2):
+                await self.call("DELETE", favorite, 204, self.buyer)
+            self.assertEqual(await self.call("GET", listing, 200, self.buyer), [])
+            await self.call("PUT", favorite, 204, self.buyer)
+            await self.call("POST", item_path + "/withdraw", 204, self.seller)
+            self.assertEqual(await self.call("GET", listing, 200, self.buyer), [])
+            await self.call("PUT", favorite, 404, self.buyer)
