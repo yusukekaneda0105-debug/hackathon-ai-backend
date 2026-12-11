@@ -299,6 +299,7 @@ async def list_skill_requests(
     role: RequestRole,
     user: AuthenticatedUser,
     session: Session,
+    active_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=MYSQL_INT_MAX)] = 0,
 ):
@@ -311,6 +312,8 @@ async def list_skill_requests(
         .limit(limit)
         .offset(offset)
     )
+    if active_only:
+        statement = statement.where(SkillRequest.status.in_(ACTIVE_REQUEST_STATUSES))
     return [describe_request(request, skill) for request, skill in await session.execute(statement)]
 
 

@@ -13,7 +13,7 @@
 | `GET /api/v1/products` | 不要 | `200`、商品オブジェクトの配列 |
 | `GET /api/v1/products/{product_id}` | 不要 | `200`、商品オブジェクト |
 | `POST /api/v1/products` | 必須 | `201`、作成された商品オブジェクト |
-| `POST /api/v1/products/{product_id}/purchase` | 必須 | `201`、購入記録 |
+| `POST /api/v1/products/{product_id}/purchase-requests` | 必須 | `201`、模擬購入依頼 |
 | `POST /api/v1/products/{product_id}/withdraw` | 必須 | `204`、本文なし |
 | `GET /api/v1/me/products` | 必須 | `200`、本人の出品一覧 |
 | `GET /api/v1/me/skills` | 必須 | `200`、本人のスキル出品一覧 |
@@ -77,7 +77,7 @@
 ]
 ```
 
-`id` は購入記録の ID です。詳細を開くときは `product_id` を使います。`price_yen` と `purchased_at` は購入記録の価格と日時です。`product.title` と `product.image_url` は結合した商品の現在値です。`status: "purchased"` は保存済みの模擬購入が成立したことを表します。配送や手渡しの進捗を表す値はありません。履歴がなければ `[]` です。
+`id` は購入記録の ID です。詳細を開くときは `product_id` を使います。`price_yen` と `purchased_at` は購入記録の価格と日時です。`product.title` と `product.image_url` は結合した商品の現在値です。`status: "purchased"` は保存済みの模擬購入が成立したことを表します。配送状態・内訳は購入依頼一覧から取得します。履歴がなければ `[]` です。
 
 ### 履歴 API のエラー例
 
@@ -108,6 +108,8 @@
 配列の API は `limit`（1〜100、既定50）と `offset`（0〜2,147,483,647、既定0）を受け付け、該当なしは `[]` を返します。スキルと依頼は ID 降順、お気に入りは登録日時降順・同時刻なら商品 ID 降順です。`{id}` は 1〜2,147,483,647 の整数です。
 
 ### スキル出品と依頼
+
+「取引中」画面には `GET /api/v1/me/skill-requests?role=buyer&active_only=true&limit=20&offset=0` を使います。出品者側は `role=seller` です。`active_only=true` は `requested` と `accepted` を返します。既定は `false` で、従来どおり全履歴を返します。状態更新には既存の `PATCH /api/v1/skill-requests/{id}` を使います。
 
 ```json
 {
@@ -195,7 +197,7 @@
 
 `GET /api/v1/products/42` は ID が42の商品を返します。パスの `product_id` は整数 1〜2,147,483,647 です。本文は不要です。対象が存在しなければ `404`、ID の形式や範囲が不正なら `422` です。一覧のクエリが範囲外の場合も `422` です。
 
-以下は商品オブジェクトの例で、一覧の各要素、詳細、出品成功時、推薦の `items` で同じ形式を使います。`brand` と `image_url` は文字列または `null` です。`status` は `available` または `sold` です。
+以下は商品オブジェクトの例で、一覧の各要素、詳細、出品成功時、推薦の `items` で同じ形式を使います。`brand` と `image_url` は文字列または `null` です。`delivery_methods` は対応する受け取り方法の配列です。`status` は `available` または `sold` です。
 
 ```json
 {
@@ -208,6 +210,7 @@
   "condition": "good",
   "price_yen": 1500,
   "image_url": null,
+  "delivery_methods": ["campus_meetup", "shipping"],
   "status": "available",
   "created_at": "2026-12-04T00:00:00Z",
   "updated_at": "2026-12-04T00:00:00Z"
@@ -238,25 +241,120 @@
 | `brand` | 任意。80文字以下の文字列または `null` |
 | `image_url` | 任意。HTTP(S) URL（2,083文字以下）または `null` |
 
-商品名、説明、カテゴリ、ブランドは前後の空白を取り除きます。成功時は `201` と上記の商品オブジェクトを返します。サーバーが `id` と日時を設定し、`seller_uid` はトークンから取得します。新規商品の `status` は `available` です。トークンの欠落・無効は `401`、`seller_uid` など未定義のキーや必須項目・値の不備は `422`、認証や DB の設定不足は `503` です。
+任意の `delivery_methods` は受け取り方法の配列です。省略した新規出品と移行前の既存商品は `["campus_meetup"]` です。編集で全配列を置き換えられます。商品名、説明、カテゴリ、ブランドは前後の空白を取り除きます。成功時は `201` と上記の商品オブジェクトを返します。サーバーが `id` と日時を設定し、`seller_uid` はトークンから取得します。新規商品の `status` は `available` です。トークンの欠落・無効は `401`、`seller_uid` など未定義のキーや必須項目・値の不備は `422`、認証や DB の設定不足は `503` です。
 
-## 模擬購入
+## モノの模擬購入依頼
 
-`POST /api/v1/products/42/purchase` に Firebase ID トークンを付けます。`product_id` は整数 1〜2,147,483,647 です。本文は省略するか `{}` を送ります。JSON の `null` も受け付けます。`buyer_uid` などのキーを送ると `422` です。サーバーは購入者をトークンから特定し、購入記録の作成と売り切れへの更新を同じトランザクションで実行します。決済処理はありません。
+すべて Firebase ID トークン必須です。買い手と出品者の UID はトークンと商品レコードから特定します。決済、送金、配送業者への請求、実際の集荷・配送・ボックス予約は行いません。
 
-成功時の `201` の例です。`id` は購入記録の ID で、`price_yen` は購入時点の価格です。
+| メソッドとパス | 用途と成功時の応答 |
+| --- | --- |
+| `POST /api/v1/products/{product_id}/purchase-requests` | 購入者が依頼を作成。配送希望を含む場合は模擬見積もりを計算・保存。 `201` |
+| `GET /api/v1/me/purchase-requests?role=buyer\|seller` | 購入者本人、または出品者本人の商品への依頼一覧。 `200` |
+| `PATCH /api/v1/purchase-requests/{request_id}` | 出品者が承認または拒否、購入者が保留中の依頼を取消。 `200` |
+| `PATCH /api/v1/purchase-requests/{request_id}/shipping` | 出品者が模擬配送状態を次へ進める。 `200` |
+
+商品登録・編集の `delivery_methods` と依頼の `requested_methods` は重複のない1〜3件の配列です。
+
+| 値 | 意味 |
+| --- | --- |
+| `campus_meetup` | 学内で手渡し |
+| `campus_box` | 学内ボックス |
+| `shipping` | 通常配送（デモでは模擬） |
+
+### 購入依頼の作成・一覧
+
+商品 ID は URL に指定します。依頼の方法は、商品が提供する方法から選びます。配送を含む場合だけ、`shipping_destination` と `shipping_parcel` の両方が必須です。以下は架空入力の例です。
 
 ```json
 {
-  "id": 7,
-  "product_id": 42,
-  "buyer_uid": "example-buyer",
-  "price_yen": 1500,
-  "purchased_at": "2026-12-04T01:00:00Z"
+  "requested_methods": ["campus_meetup", "shipping"],
+  "shipping_destination": {
+    "postal_code": "1000000",
+    "address_line": "架空の配送先"
+  },
+  "shipping_parcel": {
+    "weight_grams": 1000,
+    "length_cm": 20,
+    "width_cm": 10,
+    "height_cm": 10
+  }
 }
 ```
 
-トークンの欠落・無効は `401`、自己購入は `403`、存在しない商品は `404`、売り切れは `409`、不正な ID や本文は `422`、認証や DB の設定不足は `503` です。自己購入と売り切れの両方に該当する場合は `403` が優先されます。
+郵便番号はハイフンなし7桁、住所欄は1〜240文字です。重量は1〜30,000 g、各辺は1〜200 cm の JSON 整数です。配送を選ばない依頼では配送先・荷物情報を送れません。デモには実際の住所を使わないでください。
+
+一覧は `GET /api/v1/me/purchase-requests?role=seller&active_only=true&limit=20&offset=0` のように呼び出します。`role` は必須です。ID の降順、`limit` は1〜100（既定50）、`offset` は0〜2,147,483,647（既定0）です。既定の `active_only=false` は全履歴、`true` は `pending` と、購入確定後に模擬配送が完了していない取引を含みます。該当しなければ `[]` です。「取引中」ではこの一覧と [スキル依頼一覧](#スキル出品と依頼)に同じ役割・`active_only=true` を指定してください。両一覧は個別にページ分割します。
+
+配送先は購入者と出品者の依頼 API の応答にだけ含まれます。拒否・取消、または配送以外での承認時に配送先と荷物情報を消去します。模擬配送を選んだ場合は依頼記録に保持します。
+
+### 承認・取消・模擬配送
+
+| 現在 | 役割と更新本文 | 更新後 |
+| --- | --- | --- |
+| `pending` | 出品者が `{"action":"approve","selected_method":"shipping"}` | `purchased`。希望から1つ選択し、購入・精算と商品売り切れを同じトランザクションで確定 |
+| `pending` | 出品者が `{"action":"reject"}` | `rejected`。商品は販売中 |
+| `pending` | 購入者が `{"action":"cancel"}` | `cancelled`。商品は販売中 |
+
+承認時、最終方法が配送なら、MockShippingProvider が模擬追跡番号、初期状態 `mock_label_created`、確定送料を返します。出品者は送料を入力・変更できません。配送先を外部へ送信する処理はありません。`PATCH .../shipping` は出品者が `{"status":"mock_in_transit"}`、続いて `{"status":"mock_delivered"}` を送って進めます。配送以外の取引に配送状態はありません。状態の飛び越し・逆戻り・再設定は `409` です。
+
+作成・一覧・更新は同じ取引オブジェクトを返します。作成時は `status: "pending"`、`settlement_status: "estimated"`、`estimates` は希望方法ごとの見込額、`settlement`・`confirmed_shipping_yen`・`purchase_id` は `null`。拒否・取消後は `settlement_status: "none"`、`estimates: []` です。以下は商品価格2,001円、見積460円、確定送料535円の配送承認例です。
+
+```json
+{
+  "id": 18,
+  "product_id": 42,
+  "product": {"id": 42, "title": "架空の教科書", "image_url": null},
+  "buyer_uid": "example-buyer",
+  "seller_uid": "example-seller",
+  "status": "purchased",
+  "requested_methods": ["campus_meetup", "shipping"],
+  "selected_method": "shipping",
+  "purchase_id": 49,
+  "price_yen": 2001,
+  "simulation": true,
+  "settlement_status": "mock_settled",
+  "estimates": [],
+  "settlement": {
+    "method": "shipping",
+    "sales_fee_yen": 200,
+    "buyer_delivery_fee_yen": 200,
+    "buyer_total_yen": 2201,
+    "seller_box_fee_yen": 0,
+    "seller_shipping_cost_yen": 535,
+    "seller_proceeds_yen": 1266
+  },
+  "shipping_destination": {"postal_code": "1000000", "address_line": "架空の配送先"},
+  "shipping_parcel": {"weight_grams": 1000, "length_cm": 20, "width_cm": 10, "height_cm": 10},
+  "quoted_shipping_yen": 460,
+  "confirmed_shipping_yen": 535,
+  "mock_tracking_number": "MOCK-0123456789ABCDEF",
+  "shipping_status": "mock_label_created",
+  "created_at": "2026-12-11T00:00:00Z",
+  "updated_at": "2026-12-11T01:00:00Z"
+}
+```
+
+### 手数料・見積と模擬精算
+
+販売手数料は商品価格の10%（1円未満切り捨て）で、出品者負担です。購入者合計は商品価格＋購入者負担額です。
+
+| 受け取り方法 | 購入者の追加負担 | 出品者の受取額 |
+| --- | ---: | --- |
+| 手渡し | 0円 | 商品価格 − 販売手数料 |
+| ボックス | 100円 | 商品価格 − 販売手数料 − 100円 |
+| 通常配送 | 200円 | 商品価格 − 販売手数料 − 配送業者の模擬送料 |
+
+通常配送の実費相当は模擬 Re:Campus が立て替える想定です。見込額は見積送料を、精算額は確定送料を差し引きます。差し引きで受取額が負になる場合も計算結果を返し、実際の請求や送金は発生しません。購入履歴の `price_yen` は従来どおり商品価格です。送料・手数料を含む内訳は取引一覧を使います。
+
+送料は `MOCK_SHIPPING_RATES_JSON` で設定できます。既定は基本300円、1 kg ごと80円、三辺合計20 cm ごと40円（重量・寸法は切り上げ）、郵便番号先頭が0または9ならデモ用加算150円です。例の見積・確定の差を再現するには `{"confirmation_adjustment_yen":75}` を設定します。ここで使う設定キーは `base_yen`、`per_kg_yen`、`per_20cm_yen`、`remote_surcharge_yen`、`confirmation_adjustment_yen` です。省略されたキーは既定値を使います。差額は依頼作成時の設定を見積と一緒に保存し、同じ依頼の承認時に設定が変わっても再計算しません。確定送料の下限は0円です。
+
+### エラーと旧 API
+
+- `401` はトークンなし・無効、`403` は自己依頼や買い手・出品者の権限違い、`404` は商品・依頼が見つからない場合、または依頼の非当事者です。
+- `409` は売り切れ、同じ商品に既に保留中の依頼がある、承認済みなどで保留中ではない場合。保留中の依頼がある商品は編集・取り下げも `409` です。
+- `422` は未提供の受け取り方法、希望外の最終方法、配送情報やページ分割の不備、クライアント指定の UID・送料など未定義の項目です。`503` は認証・DB の設定不足や模擬配送プロバイダーの異常です。
+- 旧 `POST /api/v1/products/{product_id}/purchase` は即時購入を行わず、認証済みなら `409` と `{"detail":"Direct purchase is disabled; create a purchase request"}` を返します。画面は購入依頼 API に切り替えてください。
 
 ## 価格予測
 

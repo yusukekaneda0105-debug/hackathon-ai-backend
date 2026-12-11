@@ -32,7 +32,7 @@
 6. 購入完了
 7. 購入履歴（余裕があれば）
 
-出品: 登録→ログイン→商品入力→価格目安→出品。購入: ログイン→一覧/詳細→類似商品→購入確定（模擬）→完了。
+出品: 登録→ログイン→商品入力→価格目安→出品。購入: ログイン→一覧/詳細→類似商品→購入依頼→出品者が受け取り方法を選んで承認→模擬購入確定。
 カート、決済、DM、レビュー、画像アップロード、学生身分確認はMVP必須に含めない。余裕ができてから検討。画像は任意URLまたはカテゴリ用プレースホルダー。
 
 ## 5. ML/AI機能
@@ -64,17 +64,20 @@ AIコースの技術スタック上、Gemini APIの利用は必須要件とし�
 
 ## 7. DB案
 users: firebase_uid (PK), email, display_name, created_at
-products: id (PK), seller_uid, title, description, category, brand (nullable), condition (like_new/good/fair), price_yen, image_url (nullable), status (available/sold), withdrawn_at (nullable), created_at, updated_at
+products: id (PK), seller_uid, title, description, category, brand (nullable), condition (like_new/good/fair), price_yen, image_url (nullable), status (available/sold), delivery_methods, withdrawn_at (nullable), created_at, updated_at
 purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購入時点価格)
 
-購入はDBトランザクション内でavailableを確認し、purchases作成とproductsをsoldに更新する。出品者自身による購入、二重購入を防ぐ。カード情報は保存しない。
+購入依頼は product_purchase_requests に保存し、商品ごとに保留中は1件まで。出品者が希望された受け取り方法から1つを選んで承認すると、DBトランザクション内で購入記録・模擬精算を確定し、商品を売り切れにする。配送は MockShippingProvider の見積、追跡番号、確定送料を使う。実際の配送・決済・送金は発生しない。
 
 ## 8. API案
 - GET /health
 - GET /api/v1/products
 - GET /api/v1/products/{product_id}
 - POST /api/v1/products (認証必須)
-- POST /api/v1/products/{product_id}/purchase (認証必須、模擬購入)
+- POST /api/v1/products/{product_id}/purchase-requests（購入依頼）
+- GET /api/v1/me/purchase-requests?role=buyer|seller（本人の取引一覧）
+- PATCH /api/v1/purchase-requests/{request_id}（承認・拒否・取消）
+- PATCH /api/v1/purchase-requests/{request_id}/shipping（模擬配送状態）
 - POST /api/v1/products/{product_id}/withdraw (認証必須、出品者本人の販売中商品を非表示にする)
 - GET /api/v1/me
 - GET /api/v1/me/products（認証必須、本人のモノ出品一覧）
@@ -96,7 +99,7 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 - 一覧は新しい出品順（ID の降順）の JSON 配列。売り切れも `status: "sold"` で返す。`limit` は 1〜100（既定 50）、`offset` は 0 以上（既定 0）。
 - 一覧と詳細に含まれる項目は `id`、`seller_uid`、`title`、`description`、`category`、`brand`、`condition`、`price_yen`、`image_url`、`status`、`created_at`、`updated_at`。日時は UTC。ユーザーのメールアドレスと表示名は公開しない。
 - 出品の必須項目は `title`（120文字まで）、`description`（4,000文字まで）、`category`（60文字まで）、`condition`（`like_new`、`good`、`fair` のいずれか）、`price_yen`（1〜2,147,483,647 の整数）。`brand`（80文字まで）と `image_url`（HTTP(S) URL）は省略または `null` 可。成功時は `201` と商品を返す。
-- 購入は本文なし、または `{}` を送る。成功時は `201` と `id`、`product_id`、`buyer_uid`、`price_yen`（購入時点の価格）、`purchased_at`（UTC）を返す。
+- 購入者は対応方法から1つ以上を希望し、出品者がそのうち1つを承認すると模擬購入が成立する。手渡し、学内ボックス、通常配送の手数料・送料と状態遷移は [API 契約書](API_CONTRACT.md#モノの模擬購入依頼) を参照。
 - 出品と購入は `Authorization: Bearer <Firebase ID token>` が必須。出品者と購入者の UID は検証済みトークンから取得する。UID を含む未定義の入力項目は `422`。
 - API エラーは FastAPI の `detail` を返す。未認証・無効なトークンは `401`、自己購入は `403`、商品が存在しなければ `404`、売り切れは `409`、入力エラーは `422`。Firebase のプロジェクト ID 未設定や公開鍵取得の障害時には認証が必要な操作を `503` で拒否する。
 

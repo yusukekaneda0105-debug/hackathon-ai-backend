@@ -9,7 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import FirebaseUser, require_user
 from app.database import get_session
-from app.models import Product, Purchase, User
+from app.models import Product, ProductPurchaseRequest, User
+from app.shipping import DEFAULT_DELIVERY_METHOD, DeliveryMethod
 
 router = APIRouter(prefix="/api/v1/products", tags=["products"])
 
@@ -25,6 +26,17 @@ Category = Annotated[str, Field(min_length=1, max_length=60)]
 Price = Annotated[int, Field(strict=True, gt=0, le=MYSQL_INT_MAX)]
 
 
+def unique_delivery_methods(methods: list[DeliveryMethod]) -> list[DeliveryMethod]:
+    if len(set(methods)) != len(methods):
+        raise ValueError("Delivery methods must be unique")
+    return methods
+
+
+DeliveryMethods = Annotated[
+    list[DeliveryMethod], Field(min_length=1, max_length=3), AfterValidator(unique_delivery_methods)
+]
+
+
 class ProductCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -35,6 +47,7 @@ class ProductCreate(BaseModel):
     condition: Condition
     price_yen: Price
     image_url: HttpUrl | None = None
+    delivery_methods: DeliveryMethods = Field(default_factory=lambda: [DEFAULT_DELIVERY_METHOD])
 
 
 class ProductUpdate(ProductCreate):
@@ -43,13 +56,14 @@ class ProductUpdate(ProductCreate):
     category: Category | None = None
     condition: Condition | None = None
     price_yen: Price | None = None
+    delivery_methods: DeliveryMethods | None = None
 
     @model_validator(mode="after")
     def check_updates(self):
         updates = self.model_dump(exclude_unset=True)
         if not updates:
             raise ValueError("Provide at least one field to edit")
-        for field in ("title", "description", "category", "condition", "price_yen"):
+        for field in ("title", "description", "category", "condition", "price_yen", "delivery_methods"):
             if field in updates and updates[field] is None:
                 raise ValueError(f"{field} cannot be null")
         return self
@@ -67,23 +81,10 @@ class ProductResponse(BaseModel):
     condition: Condition
     price_yen: int
     image_url: str | None
+    delivery_methods: DeliveryMethods
     status: Literal["available", "sold"]
     created_at: UTCDateTime
     updated_at: UTCDateTime
-
-
-class PurchaseRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class PurchaseResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    product_id: int
-    buyer_uid: str
-    price_yen: int
-    purchased_at: UTCDateTime
 
 
 async def ensure_user(session: AsyncSession, user: FirebaseUser) -> None:
@@ -92,6 +93,14 @@ async def ensure_user(session: AsyncSession, user: FirebaseUser) -> None:
     )
     # Preserve the existing row when the same Firebase user writes concurrently.
     await session.execute(statement.on_duplicate_key_update(firebase_uid=User.firebase_uid))
+
+
+async def pending_purchase_request(session: AsyncSession, product_id: int) -> int | None:
+    # Callers hold the product row lock before checking or changing a pending request.
+    return await session.scalar(
+        select(ProductPurchaseRequest.id)
+        .where(ProductPurchaseRequest.pending_product_id == product_id)
+    )
 
 
 @router.get("", response_model=list[ProductResponse])
@@ -141,6 +150,8 @@ async def update_product(
             raise HTTPException(403, "Only the seller can edit this product")
         if product.status == "sold":
             raise HTTPException(409, "Product is already sold")
+        if await pending_purchase_request(session, product.id) is not None:
+            raise HTTPException(409, "Product has a pending purchase request")
 
         for field, value in body.model_dump(mode="json", exclude_unset=True).items():
             setattr(product, field, value)
@@ -159,29 +170,12 @@ async def withdraw_product(
             raise HTTPException(403, "Only the seller can withdraw this product")
         if product.status == "sold":
             raise HTTPException(409, "Product is already sold")
+        if await pending_purchase_request(session, product.id) is not None:
+            raise HTTPException(409, "Product has a pending purchase request")
         product.withdrawn_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
 
-@router.post("/{product_id}/purchase", response_model=PurchaseResponse, status_code=201)
-async def purchase_product(
-    product_id: ProductID,
-    user: AuthenticatedUser,
-    session: Session,
-    body: PurchaseRequest | None = None,
-):
-    async with session.begin():
-        # A concurrent purchase must wait for this transaction's sold status.
-        product = await session.get(Product, product_id, with_for_update=True)
-        if product is None or product.withdrawn_at is not None:
-            raise HTTPException(404, "Product not found")
-        if product.seller_uid == user.uid:
-            raise HTTPException(403, "You cannot purchase your own product")
-        if product.status != "available":
-            raise HTTPException(409, "Product is already sold")
-
-        await ensure_user(session, user)
-        purchase = Purchase(product_id=product.id, buyer_uid=user.uid, price_yen=product.price_yen)
-        session.add(purchase)
-        product.status = "sold"
-
-    return purchase
+@router.post("/{product_id}/purchase", deprecated=True, responses={409: {"description": "Purchase request required"}})
+async def purchase_product(product_id: ProductID, user: AuthenticatedUser) -> None:
+    # Keep a clear migration error for clients that still call the direct-purchase route.
+    raise HTTPException(409, "Direct purchase is disabled; create a purchase request")
