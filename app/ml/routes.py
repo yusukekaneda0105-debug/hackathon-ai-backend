@@ -110,12 +110,16 @@ async def similar_products(
     limit: Annotated[int, Query(ge=1, le=20)] = 6,
 ):
     product = await session.get(Product, product_id)
-    if product is None:
+    if product is None or product.withdrawn_at is not None:
         raise HTTPException(404, "Product not found")
 
     statement = (
         select(Product)
-        .where(Product.id != product_id, Product.status == "available")
+        .where(
+            Product.id != product_id,
+            Product.status == "available",
+            Product.withdrawn_at.is_(None),
+        )
         .order_by(Product.id.desc())
         .limit(CANDIDATE_LIMIT)
     )

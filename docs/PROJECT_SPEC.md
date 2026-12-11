@@ -64,7 +64,7 @@ AIコースの技術スタック上、Gemini APIの利用は必須要件とし�
 
 ## 7. DB案
 users: firebase_uid (PK), email, display_name, created_at
-products: id (PK), seller_uid, title, description, category, brand (nullable), condition (like_new/good/fair), price_yen, image_url (nullable), status (available/sold), created_at, updated_at
+products: id (PK), seller_uid, title, description, category, brand (nullable), condition (like_new/good/fair), price_yen, image_url (nullable), status (available/sold), withdrawn_at (nullable), created_at, updated_at
 purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購入時点価格)
 
 購入はDBトランザクション内でavailableを確認し、purchases作成とproductsをsoldに更新する。出品者自身による購入、二重購入を防ぐ。カード情報は保存しない。
@@ -75,6 +75,7 @@ purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購
 - GET /api/v1/products/{product_id}
 - POST /api/v1/products (認証必須)
 - POST /api/v1/products/{product_id}/purchase (認証必須、模擬購入)
+- POST /api/v1/products/{product_id}/withdraw (認証必須、出品者本人の販売中商品を非表示にする)
 - GET /api/v1/me
 - GET /api/v1/me/products（認証必須、本人のモノ出品一覧）
 - GET /api/v1/me/skills（認証必須、本人のスキル出品一覧と進行中の依頼の有無）

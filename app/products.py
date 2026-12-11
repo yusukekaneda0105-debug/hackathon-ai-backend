@@ -100,14 +100,20 @@ async def list_products(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=MYSQL_INT_MAX)] = 0,
 ):
-    statement = select(Product).order_by(Product.id.desc()).limit(limit).offset(offset)
+    statement = (
+        select(Product)
+        .where(Product.withdrawn_at.is_(None))
+        .order_by(Product.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
     return (await session.scalars(statement)).all()
 
 
 @router.get("/{product_id}", response_model=ProductResponse)
 async def get_product(product_id: ProductID, session: Session):
     product = await session.get(Product, product_id)
-    if product is None:
+    if product is None or product.withdrawn_at is not None:
         raise HTTPException(404, "Product not found")
     return product
 
@@ -129,6 +135,8 @@ async def update_product(
         product = await session.get(Product, product_id, with_for_update=True)
         if product is None:
             raise HTTPException(404, "Product not found")
+        if product.withdrawn_at is not None:
+            raise HTTPException(404, "Product not found")
         if product.seller_uid != user.uid:
             raise HTTPException(403, "Only the seller can edit this product")
         if product.status == "sold":
@@ -137,6 +145,21 @@ async def update_product(
         for field, value in body.model_dump(mode="json", exclude_unset=True).items():
             setattr(product, field, value)
     return product
+
+
+@router.post("/{product_id}/withdraw", status_code=204)
+async def withdraw_product(
+    product_id: ProductID, user: AuthenticatedUser, session: Session
+) -> None:
+    async with session.begin():
+        product = await session.get(Product, product_id, with_for_update=True)
+        if product is None or product.withdrawn_at is not None:
+            raise HTTPException(404, "Product not found")
+        if product.seller_uid != user.uid:
+            raise HTTPException(403, "Only the seller can withdraw this product")
+        if product.status == "sold":
+            raise HTTPException(409, "Product is already sold")
+        product.withdrawn_at = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
 
 
 @router.post("/{product_id}/purchase", response_model=PurchaseResponse, status_code=201)
@@ -149,7 +172,7 @@ async def purchase_product(
     async with session.begin():
         # A concurrent purchase must wait for this transaction's sold status.
         product = await session.get(Product, product_id, with_for_update=True)
-        if product is None:
+        if product is None or product.withdrawn_at is not None:
             raise HTTPException(404, "Product not found")
         if product.seller_uid == user.uid:
             raise HTTPException(403, "You cannot purchase your own product")
