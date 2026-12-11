@@ -23,7 +23,7 @@ SignedIn = Annotated[FirebaseUser, Depends(require_user)]
 def is_developer(user: FirebaseUser) -> bool:
     configured = os.getenv("DEVELOPER_EMAILS", "")
     allowed = {email.strip().lower() for email in configured.split(",") if email.strip()}
-    return 0 < len(allowed) <= 2 and user.email_verified and (user.email or "").strip().lower() in allowed
+    return 0 < len(allowed) <= 2 and (user.email or "").strip().lower() in allowed
 
 
 @dataclass(frozen=True)
