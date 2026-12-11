@@ -99,7 +99,7 @@ async def list_my_skills(
             Skill.created_at,
             has_active_requests.label("has_active_requests"),
         )
-        .where(Skill.seller_uid == user.uid)
+        .where(Skill.seller_uid == user.uid, Skill.withdrawn_at.is_(None))
         .order_by(Skill.created_at.desc(), Skill.id.desc())
         .limit(page.limit)
         .offset(page.offset)

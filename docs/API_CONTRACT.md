@@ -52,6 +52,8 @@
 ```
 
 - `image_path` は画像がなければ `null` です。`price_type` は `fixed`、`hourly`、`quote` で、見積もりでは `price_yen` が `null` の場合があります。現行の掲載状態は `status: "active"` です。
+- 取り下げたスキルは `withdrawn_at` を記録し、公開一覧・詳細・本人の出品一覧から非表示にします。依頼履歴は保持します。
+- `POST /api/v1/skills/{id}/withdraw` は販売中スキルを出品者本人が取り下げます。進行中の依頼（`requested` / `accepted`）がある場合は `409` で拒否します。取り下げ後は新しい依頼を受け付けません。
 - `has_active_requests` は `requested` または `accepted` の依頼が1件でもあるとき `true` です。`true` のときは編集ボタンを無効にし、進行中の依頼がある旨を表示できます。取得後に状態が変わる場合もあるため、`false` のときも PATCH の `409` を処理してください。編集フォームの初期値は詳細 API `GET /api/v1/skills/{id}` から取得します。
 
 ### GET /api/v1/me/purchases
@@ -94,6 +96,7 @@
 | `GET /api/v1/skills/{id}` | 不要 | `200`、スキル |
 | `POST /api/v1/skills` | 必須 | `201`、作成したスキル |
 | `PATCH /api/v1/skills/{id}` | 必須 | `200`、更新後のスキル |
+| `POST /api/v1/skills/{id}/withdraw` | 必須 | `204`、本文なし |
 | `POST /api/v1/skills/{id}/requests` | 必須 | `201`、作成した依頼 |
 | `GET /api/v1/me/skill-requests?role=buyer\|seller` | 必須 | `200`、自分が当事者の依頼配列 |
 | `PATCH /api/v1/skill-requests/{id}` | 必須 | `200`、更新後の依頼 |

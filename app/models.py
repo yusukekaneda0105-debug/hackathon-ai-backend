@@ -92,6 +92,7 @@ class Skill(Base):
     delivery_mode: Mapped[str] = mapped_column(String(9))
     duration_minutes: Mapped[int | None]
     image_path: Mapped[str | None] = mapped_column(String(255))
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(default=utc_now, onupdate=utc_now)
 
