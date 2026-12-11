@@ -32,8 +32,8 @@
 6. 購入完了
 7. 購入履歴（余裕があれば）
 
-出品: 登録→ログイン→商品入力→価格目安→出品。購入: ログイン→一覧/詳細→類似商品→購入依頼→出品者が受け取り方法を選んで承認→模擬購入確定。
-カート、決済、DM、レビュー、画像アップロード、学生身分確認はMVP必須に含めない。余裕ができてから検討。画像は任意URLまたはカテゴリ用プレースホルダー。
+出品: 登録→ログイン→商品入力→価格目安→出品。購入: ログイン→一覧/詳細→類似商品→購入依頼→出品者が受け取り方法を選んで承認→購入者が模擬決済→方法ごとの受け渡し→購入者が受取確認→完了。
+カート、実決済、レビュー、学生身分確認はスコープ外。モノ・スキルの取引には当事者専用DMを使う。
 
 ## 5. ML/AI機能
 ### 教師あり: 中古価格の目安
@@ -63,20 +63,26 @@ AIコースの技術スタック上、Gemini APIの利用は必須要件とし�
 - secretsはローカル/ホスティング環境変数で管理し、.envはコミットしない。
 
 ## 7. DB案
-users: firebase_uid (PK), email, display_name, created_at
-products: id (PK), seller_uid, title, description, category, brand (nullable), condition (like_new/good/fair), price_yen, image_url (nullable), status (available/sold), delivery_methods, withdrawn_at (nullable), created_at, updated_at
+users: firebase_uid (PK), email, display_name, university_id (nullable), created_at
+products: id (PK), seller_uid, title, description, category, brand (nullable), condition (like_new/good/fair), price_yen, image_url (nullable), status (available/sold), delivery_methods, university_id (nullable), is_global, withdrawn_at (nullable), created_at, updated_at
 purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購入時点価格)
 
-購入依頼は product_purchase_requests に保存し、商品ごとに保留中は1件まで。出品者が希望された受け取り方法から1つを選んで承認すると、DBトランザクション内で購入記録・模擬精算を確定し、商品を売り切れにする。配送は MockShippingProvider の見積、追跡番号、確定送料を使う。実際の配送・決済・送金は発生しない。
+購入依頼は product_purchase_requests に保存し、商品ごとに保留中は1件まで。承認・模擬決済・受け渡し準備・受取確認を個別に記録する。模擬決済後は予約を維持し、購入者の受取確認時に同じDBトランザクションで購入を保存し、商品を売り切れにする。配送は MockShippingProvider の見積、追跡番号、確定送料を使う。実際の配送・決済・送金は発生しない。
+
+スキルに `university_id` と `is_global` を追加する。大学と大学内地点は `universities` と `meetup_points`、モノ・スキル取引のDMは `trade_messages` に保存する。既存ユーザー・出品の大学は未割当で移行し、既存の購入・配送を維持する。
 
 ## 8. API案
 - GET /health
+- GET /api/v1/universities、GET/PUT /api/v1/me/university（大学選択）
+- GET /api/v1/universities/{id}/meetup-points、GET /api/v1/meetup-slots（地点・枠）
 - GET /api/v1/products
 - GET /api/v1/products/{product_id}
 - POST /api/v1/products (認証必須)
 - POST /api/v1/products/{product_id}/purchase-requests（購入依頼）
 - GET /api/v1/me/purchase-requests?role=buyer|seller（本人の取引一覧）
 - PATCH /api/v1/purchase-requests/{request_id}（承認・拒否・取消）
+- PUT /api/v1/purchase-requests/{request_id}/meetup、PATCH /api/v1/purchase-requests/{request_id}/pay、PATCH /api/v1/purchase-requests/{request_id}/box-deposit（合意・模擬決済・投入）
+- GET/POST /api/v1/trades/{kind}/{id}/messages と GET /messages/unread-count、PATCH /messages/read（取引DM）
 - PATCH /api/v1/purchase-requests/{request_id}/shipping（模擬配送状態）
 - PATCH /api/v1/purchase-requests/{request_id}/complete（購入者の模擬受取確認。配送は模擬配達後）
 - GET /api/v1/purchase-requests/{request_id}、GET /api/v1/skill-requests/{request_id}（当事者の取引詳細・完了履歴）
@@ -97,14 +103,23 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 
 フロントエンド連携時の入出力、認証、エラー例は [API 契約書](API_CONTRACT.md) を参照。
 
-スキル出品・依頼、出品者による商品編集、ユーザー別お気に入りを追加する。スキルはモノの購入と別に状態を管理し、決済と価格予測は行わない。大学メール認証と大学別のアクセス制御は今回の実装範囲外。
+スキル出品・依頼、出品者による商品編集、ユーザー別お気に入りを追加する。スキルはモノの購入と別に状態を管理し、決済と価格予測は行わない。
+
+### 大学選択と取引のデモ要件
+
+- 一般ユーザーは初回に大学を保存し、同じ大学と開発者の全大学向け出品だけを閲覧・依頼できる。これは大学選択による絞り込み。学生・教職員資格や大学メールの本人確認は行わない。
+- サーバーが検証済み Firebase ID トークンのメールを、サーバー設定で管理する指定の開発者 A・B の許可リストと照合する。メール確認の状態は判定に使わない。通常ユーザー同士の取引は同じ大学に限り、開発者は大学をまたいで出品・購入できる。FE は `GET /api/v1/me/university` の結果を使用する。
+- 手渡しは大学別の「地点1」〜「地点5」と14日以内の30分枠を両者が選択し、一致してから模擬決済する。時刻はUTCで比較しJSTで表示する。開発者が参加する取引も含め、双方が出品大学の地点だけを選択する。取引応答の `listing_university_id` と取引IDを使って地点を取得する。大学未割当の出品では手渡しを承認できない。
+- ボックスは模擬決済後に出品者が投入を記録する。配送は模擬決済後に出品者が模擬手配・進行を記録する。全方式で購入者本人が受取確認するまで完了にしない。出品者は承認前に拒否でき、購入者は模擬決済前に取消できる。
+- DM はモノ・スキルとも認可済みの取引参加者だけが読み書きし、既読を管理する。DM、待ち合わせの選択・合意、模擬決済、ボックス投入、配送、完了は相手に通知する。
+- 販売手数料や送料の算定条件は維持する。取引 API は購入者と出品者で金額内訳を分け、通知に金額・住所・DM本文を含めない。
 
 ### 商品・模擬購入 API の実装契約
 
 - 一覧は新しい出品順（ID の降順）の JSON 配列。売り切れも `status: "sold"` で返す。`limit` は 1〜100（既定 50）、`offset` は 0 以上（既定 0）。
 - 一覧と詳細に含まれる項目は `id`、`seller_uid`、`title`、`description`、`category`、`brand`、`condition`、`price_yen`、`image_url`、`status`、`created_at`、`updated_at`。日時は UTC。ユーザーのメールアドレスと表示名は公開しない。
 - 出品の必須項目は `title`（120文字まで）、`description`（4,000文字まで）、`category`（60文字まで）、`condition`（`like_new`、`good`、`fair` のいずれか）、`price_yen`（1〜2,147,483,647 の整数）。`brand`（80文字まで）と `image_url`（HTTP(S) URL）は省略または `null` 可。成功時は `201` と商品を返す。
-- 購入者は対応方法から1つ以上を希望し、出品者がそのうち1つを承認すると模擬購入が成立する。手渡し、学内ボックス、通常配送の手数料・送料と状態遷移は [API 契約書](API_CONTRACT.md#モノの模擬購入依頼) を参照。
+- 購入者は対応方法から1つ以上を希望し、出品者がそのうち1つを承認し、以降は `fulfillment_status` に沿って進める。手渡し、学内ボックス、通常配送の手数料・送料と状態遷移は [API 契約書](API_CONTRACT.md#モノの模擬購入依頼) を参照。
 - 出品と購入は `Authorization: Bearer <Firebase ID token>` が必須。出品者と購入者の UID は検証済みトークンから取得する。UID を含む未定義の入力項目は `422`。
 - API エラーは FastAPI の `detail` を返す。未認証・無効なトークンは `401`、自己購入は `403`、商品が存在しなければ `404`、売り切れは `409`、入力エラーは `422`。Firebase のプロジェクト ID 未設定や公開鍵取得の障害時には認証が必要な操作を `503` で拒否する。
 
@@ -112,7 +127,7 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 
 - `POST /api/v1/ml/price-estimate` は `title`、`category`、`condition`、任意の `brand` を受け取る。価格帯・予測値（整数の円）、`model_version`、学習済みカテゴリに含まれるかを表す `category_seen` を返す。価格欄の名前は `estimated_price_yen`、`range_low_yen`、`range_high_yen`。
 - `GET /api/v1/ml/similar-products?product_id=...` は `product_id`、`method`、`model_version`、商品一覧と同じ形式の `items` を返す。`limit` は 1〜20（既定6）。対象商品がなければ `404`。候補は対象商品を除く販売中の商品で、手法は `cluster`、`category_fallback`、`none` のいずれか。クラスタを使わない場合の `model_version` は `null`。
-- どちらも認証なしで利用できる。学習データの出典、手法、評価の再現手順は [README](../README.md#機械学習) を参照。
+- 価格予測は認証不要。類似商品推薦はログインと大学選択（開発者は免除）が必要で、表示可能な出品だけを返す。学習データの出典、手法、評価の再現手順は [README](../README.md#機械学習) を参照。
 
 ## 9. デモ・品質
 認証→出品→一覧/詳細→価格目安/類似商品→模擬購入をデモできること。架空ユーザー・商品だけを使う。CORSは実際のVercel originに限定。Cloud Run本番でローカル専用DBホスト名 db を使わない。追加機能より必須機能の安定動作を優先する。

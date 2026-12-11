@@ -1,23 +1,19 @@
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, HTTPException, Path, Query
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, model_validator
 from sqlalchemy import select
-from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth import FirebaseUser, require_user
-from app.database import get_session
-from app.models import Product, ProductPurchaseRequest, User
+from app.models import Product, ProductPurchaseRequest
 from app.shipping import DEFAULT_DELIVERY_METHOD, DeliveryMethod
+from app.universities import CampusUser as AuthenticatedUser, Session, can_view_listing, ensure_user, listing_scope
 
 router = APIRouter(prefix="/api/v1/products", tags=["products"])
 
 MYSQL_INT_MAX = 2_147_483_647
 ProductID = Annotated[int, Path(gt=0, le=MYSQL_INT_MAX)]
-Session = Annotated[AsyncSession, Depends(get_session)]
-AuthenticatedUser = Annotated[FirebaseUser, Depends(require_user)]
 Condition = Literal["like_new", "good", "fair"]
 UTCDateTime = Annotated[datetime, AfterValidator(lambda value: value.replace(tzinfo=UTC))]
 Title = Annotated[str, Field(min_length=1, max_length=120)]
@@ -82,17 +78,11 @@ class ProductResponse(BaseModel):
     price_yen: int
     image_url: str | None
     delivery_methods: DeliveryMethods
+    university_id: int | None
+    is_global: bool
     status: Literal["available", "sold"]
     created_at: UTCDateTime
     updated_at: UTCDateTime
-
-
-async def ensure_user(session: AsyncSession, user: FirebaseUser) -> None:
-    statement = insert(User).values(
-        firebase_uid=user.uid, email=user.email, display_name=user.display_name
-    )
-    # Preserve the existing row when the same Firebase user writes concurrently.
-    await session.execute(statement.on_duplicate_key_update(firebase_uid=User.firebase_uid))
 
 
 async def pending_purchase_request(session: AsyncSession, product_id: int) -> int | None:
@@ -105,13 +95,13 @@ async def pending_purchase_request(session: AsyncSession, product_id: int) -> in
 
 @router.get("", response_model=list[ProductResponse])
 async def list_products(
-    session: Session,
+    session: Session, user: AuthenticatedUser,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=MYSQL_INT_MAX)] = 0,
 ):
     statement = (
         select(Product)
-        .where(Product.withdrawn_at.is_(None))
+        .where(Product.withdrawn_at.is_(None), listing_scope(Product, user))
         .order_by(Product.id.desc())
         .limit(limit)
         .offset(offset)
@@ -120,16 +110,19 @@ async def list_products(
 
 
 @router.get("/{product_id}", response_model=ProductResponse)
-async def get_product(product_id: ProductID, session: Session):
+async def get_product(product_id: ProductID, session: Session, user: AuthenticatedUser):
     product = await session.get(Product, product_id)
-    if product is None or product.withdrawn_at is not None:
+    if product is None or product.withdrawn_at is not None or not can_view_listing(product, user):
         raise HTTPException(404, "Product not found")
     return product
 
 
 @router.post("", response_model=ProductResponse, status_code=201)
 async def create_product(body: ProductCreate, user: AuthenticatedUser, session: Session):
-    product = Product(seller_uid=user.uid, **body.model_dump(mode="json"))
+    product = Product(
+        seller_uid=user.uid, university_id=user.university_id, is_global=user.developer,
+        **body.model_dump(mode="json"),
+    )
     async with session.begin():
         await ensure_user(session, user)
         session.add(product)

@@ -9,7 +9,10 @@ from app.products import MYSQL_INT_MAX, AuthenticatedUser, ProductID, Session, U
 
 router = APIRouter(prefix="/api/v1/me/notifications", tags=["notifications"])
 Kind = Literal["product", "skill"]
-Event = Literal["requested", "accepted", "rejected", "cancelled", "completed", "mock_in_transit", "mock_delivered"]
+Event = Literal[
+    "requested", "accepted", "rejected", "cancelled", "completed", "mock_in_transit", "mock_delivered",
+    "message", "meetup_selected", "meetup_agreed", "paid", "box_deposited", "mock_label_created",
+]
 
 
 class NotificationResponse(BaseModel):
@@ -55,10 +58,10 @@ def notification_details():
 
 
 def notify(
-    session: Session, recipient_uid: str, kind: Kind, request_id: int, event: Event
+    session: Session, recipient_uid: str, kind: Kind, request_id: int, event: Event, key: str = "once"
 ) -> None:
     session.add(TradeNotification(
-        recipient_uid=recipient_uid, kind=kind, request_id=request_id, event=event
+        recipient_uid=recipient_uid, kind=kind, request_id=request_id, event=event, event_key=key
     ))
 
 

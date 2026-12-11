@@ -14,6 +14,7 @@ from app.products import (
     ensure_user,
 )
 from app.skills import SkillResponse
+from app.universities import can_view_listing, listing_scope
 
 router = APIRouter(prefix="/api/v1", tags=["favorites"])
 
@@ -31,7 +32,7 @@ async def list_favorites(
         .where(
             ProductFavorite.user_uid == user.uid,
             Product.seller_uid != user.uid,
-            Product.withdrawn_at.is_(None),
+            Product.withdrawn_at.is_(None), listing_scope(Product, user),
         )
         .order_by(ProductFavorite.created_at.desc(), ProductFavorite.product_id.desc())
         .limit(limit)
@@ -44,7 +45,7 @@ async def list_favorites(
 async def add_favorite(product_id: ProductID, user: AuthenticatedUser, session: Session):
     async with session.begin():
         product = await session.get(Product, product_id)
-        if product is None or product.withdrawn_at is not None:
+        if product is None or product.withdrawn_at is not None or not can_view_listing(product, user):
             raise HTTPException(404, "Product not found")
         if product.seller_uid == user.uid:
             raise HTTPException(403, "You cannot favorite your own listing")
@@ -77,7 +78,7 @@ async def list_favorite_skills(
         .where(
             SkillFavorite.user_uid == user.uid,
             Skill.seller_uid != user.uid,
-            Skill.withdrawn_at.is_(None),
+            Skill.withdrawn_at.is_(None), listing_scope(Skill, user),
         )
         .order_by(SkillFavorite.created_at.desc(), SkillFavorite.skill_id.desc())
         .limit(limit)
@@ -90,7 +91,7 @@ async def list_favorite_skills(
 async def add_skill_favorite(skill_id: ProductID, user: AuthenticatedUser, session: Session):
     async with session.begin():
         skill = await session.get(Skill, skill_id)
-        if skill is None or skill.withdrawn_at is not None:
+        if skill is None or skill.withdrawn_at is not None or not can_view_listing(skill, user):
             raise HTTPException(404, "Skill not found")
         if skill.seller_uid == user.uid:
             raise HTTPException(403, "You cannot favorite your own listing")

@@ -48,14 +48,16 @@ curl -i -X OPTIONS http://localhost:8081/api/v1/products \
 ```sh
 curl -i http://localhost:8081/health
 curl -i http://localhost:8081/api/v1/products
-curl -i http://localhost:8081/api/v1/products/2147483647
-curl -i http://localhost:8081/api/v1/me/purchase-requests?role=buyer
+curl -i http://localhost:8081/api/v1/universities
+curl -i 'http://localhost:8081/api/v1/me/purchase-requests?role=buyer'
 docker compose exec api alembic current
 ```
 
-初回起動時は順に `200` と `{"status":"ok"}`、`200` と空の一覧 `[]`、`404`、`401`、マイグレーション `0007_trade_notifications (head)` が期待されます。初期商品は投入されません。スキル依頼・商品編集・お気に入りは [API 契約書](docs/API_CONTRACT.md#スキル商品編集お気に入り) から確認できます。
+初回起動時は順に `200` と `{"status":"ok"}`、未認証の `401`、大学一覧の `200`、未認証の `401`、マイグレーション `0008_university_trades (head)` が期待されます。初期商品は投入されません。スキル依頼・商品編集・お気に入りは [API 契約書](docs/API_CONTRACT.md#スキル商品編集お気に入り) から確認できます。
 
 出品と購入は、既存の Firebase Authentication にログインした架空のデモアカウント2つで確認します。API の操作画面の **Authorize** に、フロントエンドでログインしたアカウントから取得した Firebase ID トークン（Firebase SDK の `getIdToken()` の戻り値）を貼り付けます。値の先頭に `Bearer` を付ける必要はありません。
+
+両者は先に `PUT /api/v1/me/university` で同じ大学を選びます。指定の開発者だけは大学選択を免除できます。使う場合はサーバー側の `DEVELOPER_EMAILS` に指定された2アカウントだけを設定します。
 
 1. 出品者のトークンで `POST /api/v1/products` を開き、**Try it out** から次の JSON を送ります。応答は `201` です。返された `id` を控えます。
 
@@ -70,7 +72,8 @@ docker compose exec api alembic current
    ```
 
 2. **Authorize** で購入者のトークンに切り替え、`POST /api/v1/products/{product_id}/purchase-requests` に `{"requested_methods":["campus_meetup"]}` を送ります。応答は `201` と依頼 ID です。
-3. 出品者のトークンに戻し、`PATCH /api/v1/purchase-requests/{request_id}` に `{"action":"approve","selected_method":"campus_meetup"}` を送ります。応答は `200`、取引は `purchased` になり、商品詳細で `status: "sold"` を確認できます。
+3. 出品者のトークンに戻し、`PATCH /api/v1/purchase-requests/{request_id}` に `{"action":"approve","selected_method":"campus_meetup"}` を送ります。応答は `200` で、取引は待ち合わせの合意待ちになります。
+4. 両者が同じ地点・日時枠を選び、購入者が模擬決済します。待ち合わせ時刻以降に購入者が受取確認すると、取引が完了し、商品が `sold` になります。
 
 配送の見積と確定送料に差を付けるには、ローカル `.env` の `MOCK_SHIPPING_RATES_JSON` を `'{"confirmation_adjustment_yen":75}'` に設定し、API を再起動します。画像や住所は架空のデモデータを使います。受け取り方法、手数料、模擬配送の進め方は [API 契約書](docs/API_CONTRACT.md#モノの模擬購入依頼) を参照してください。
 
@@ -81,7 +84,8 @@ docker compose exec api alembic current
 このテストはテスト用の取引を DB に作成します。検証用のローカル Compose をプロジェクト名 `recampus-test` で起動した場合の実行例です。
 
 ```sh
-docker compose -p recampus-test cp tests api:/app/tests
+docker compose -p recampus-test exec -T api mkdir -p /app/tests
+docker compose -p recampus-test cp tests/test_purchase_requests.py api:/app/tests/test_purchase_requests.py
 docker compose -p recampus-test exec api python -m unittest discover -s tests -v
 ```
 
@@ -140,7 +144,8 @@ docker compose exec api python -m app.ml.evaluate
 curl -sS http://localhost:8081/api/v1/ml/price-estimate \
   -H 'Content-Type: application/json' \
   -d '{"title":"統計学入門","category":"教科書","condition":"good"}'
-curl -sS 'http://localhost:8081/api/v1/ml/similar-products?product_id=1'
+curl -sS -H "Authorization: Bearer ${FIREBASE_ID_TOKEN}" \
+  'http://localhost:8081/api/v1/ml/similar-products?product_id=1'
 ```
 
 類似商品の例の `1` は登録済みの商品 ID に置き換えます。両モデルは同梱 CSV から各 API プロセスの初回利用時に学習し、メモリ上で再利用します。CSV は DB に自動投入されません。API の応答は [API 契約書](docs/API_CONTRACT.md) に記載しています。Gemini の商品説明生成 API は Vertex AI 経由で利用します。Cloud Run の設定は [Gemini / Vertex AI 設定手順](docs/GEMINI_SETUP.md) を参照してください。
