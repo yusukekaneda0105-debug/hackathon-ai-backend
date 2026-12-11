@@ -123,18 +123,20 @@ async def list_points(
     university_id: Annotated[int, Path(gt=0, le=MAX_ID)], user: CampusUser, session: Session,
     request_id: Annotated[int | None, Query(gt=0, le=MAX_ID)] = None,
 ):
-    if not user.developer and university_id != user.university_id:
+    if request_id is not None:
         permitted = await session.scalar(
             select(ProductPurchaseRequest.id).join(Product)
             .where(
                 ProductPurchaseRequest.id == request_id,
-                ProductPurchaseRequest.cross_campus_allowed.is_(True),
+                Product.university_id == university_id,
                 ProductPurchaseRequest.selected_method == "campus_meetup",
                 (ProductPurchaseRequest.buyer_uid == user.uid) | (Product.seller_uid == user.uid),
             )
         )
         if permitted is None:
             raise HTTPException(404, "University not found")
+    elif not user.developer and university_id != user.university_id:
+        raise HTTPException(404, "University not found")
     if await session.get(University, university_id) is None:
         raise HTTPException(404, "University not found")
     stmt = select(MeetupPoint).where(MeetupPoint.university_id == university_id).order_by(MeetupPoint.id)

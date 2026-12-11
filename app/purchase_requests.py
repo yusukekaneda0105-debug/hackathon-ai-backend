@@ -111,6 +111,7 @@ class TradeBase(BaseModel):
     id: int
     product_id: int
     product: PurchasedProduct
+    listing_university_id: int | None
     buyer_uid: str
     seller_uid: str
     status: TradeStatus
@@ -194,6 +195,7 @@ def describe_trade(trade: ProductPurchaseRequest, product: Product, viewer_uid: 
         )
     data = dict(
         id=trade.id, product_id=product.id, product=PurchasedProduct.model_validate(product),
+        listing_university_id=product.university_id,
         buyer_uid=trade.buyer_uid, seller_uid=product.seller_uid, status=trade.status,
         requested_methods=trade.requested_methods, selected_method=trade.selected_method,
         purchase_id=trade.purchase_id, price_yen=trade.price_yen,
@@ -340,6 +342,8 @@ async def update_purchase_request(
                 raise HTTPException(422, "Select one of the buyer's requested methods")
             if product.withdrawn_at is not None or product.status != "available":
                 raise HTTPException(409, "Product is no longer available")
+            if body.selected_method == "campus_meetup" and product.university_id is None:
+                raise HTTPException(409, "Listing university is required for campus meetup")
             trade.selected_method = body.selected_method
             trade.approved_at = utc_now()
             if body.selected_method != "shipping":
@@ -363,10 +367,7 @@ async def select_meetup(
             raise HTTPException(409, "Purchase is not open for meetup selection")
         validate_slot(body)
         point = await session.get(MeetupPoint, body.point_id)
-        if point is None or (
-            not (trade.cross_campus_allowed or user.developer)
-            and point.university_id != product.university_id
-        ):
+        if point is None or point.university_id != product.university_id:
             raise HTTPException(404, "Meetup point not found")
         buyer = user.uid == trade.buyer_uid
         field = "buyer_meetup" if buyer else "seller_meetup"
@@ -387,8 +388,13 @@ async def mock_pay(request_id: ProductID, user: AuthenticatedUser, session: Sess
             raise HTTPException(403, "Only the buyer can pay")
         if trade.status != "pending" or trade.approved_at is None or trade.paid_at is not None or trade.selected_method is None:
             raise HTTPException(409, "Purchase is not awaiting payment")
-        if trade.selected_method == "campus_meetup" and agreement(trade.buyer_meetup, trade.seller_meetup) != "agreed":
-            raise HTTPException(409, "Agree on a future meetup slot before paying")
+        if trade.selected_method == "campus_meetup":
+            if agreement(trade.buyer_meetup, trade.seller_meetup) != "agreed":
+                raise HTTPException(409, "Agree on a future meetup slot before paying")
+            choice = MeetupChoice.model_validate(trade.buyer_meetup)
+            point = await session.get(MeetupPoint, choice.point_id)
+            if point is None or point.university_id != product.university_id:
+                raise HTTPException(409, "Agree on a meetup point at the listing university before paying")
         trade.paid_at = utc_now()
         if trade.selected_method != "shipping":
             trade.settlement = fees(trade.selected_method, trade.price_yen).model_dump()

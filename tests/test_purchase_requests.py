@@ -9,12 +9,12 @@ from uuid import uuid4
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, update
 
 from app.auth import FirebaseUser, bearer, require_user
 from app.database import database_engine
 from app.main import app
-from app.models import Purchase, TradeNotification
+from app.models import ProductPurchaseRequest, Purchase, TradeNotification
 from app.shipping import (
     Destination, MockShippingProvider, Parcel, ShippingUnavailable, get_shipping_provider,
 )
@@ -333,7 +333,7 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.call("GET", listing, 200, self.buyer), [])
             await self.call("PUT", favorite, 404, self.buyer)
 
-    async def test_university_scope_and_verified_developers(self):
+    async def test_university_scope_and_allowlisted_developers(self):
         foreign = "foreign-" + uuid4().hex
         dev = "dev-" + uuid4().hex
         dev2 = "dev2-" + uuid4().hex
@@ -342,7 +342,8 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         await self.call("GET", "/products", 401)
         self.assertTrue((await self.call("GET", "/me/university", 200, foreign))["selection_required"])
         await self.call("GET", "/products", 403, foreign)
-        await self.call("GET", "/skills", 403, unverified)
+        self.assertTrue((await self.call("GET", "/me/university", 200, unverified))["is_developer"])
+        await self.call("GET", "/skills", 200, unverified)
         await self.call("PUT", "/me/university", 404, foreign, json={"university_id": 999})
         for _ in range(2):
             await self.call("PUT", "/me/university", 200, foreign, json={"university_id": 2})
@@ -374,8 +375,16 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await self.call("GET", "/me/university", 200, uid))["is_developer"])
             for item in (local, remote, common):
                 await self.call("GET", f"/products/{item['id']}", 200, uid)
-        await self.create(remote, ["campus_meetup"], user=dev)
-        dev_trade = await self.create(common, ["campus_meetup"], user=dev2)
+        remote_trade = await self.create(remote, ["campus_meetup"], user=dev)
+        self.assertEqual(remote_trade["listing_university_id"], 2)
+        unassigned = await self.create(common, ["campus_meetup"], user=dev2)
+        self.assertIsNone(unassigned["listing_university_id"])
+        await self.call("PATCH", f"/purchase-requests/{unassigned['id']}", 409, dev,
+                        json={"action": "approve", "selected_method": "campus_meetup"})
+        await self.call("PUT", "/me/university", 200, dev, json={"university_id": 2})
+        await self.call("PUT", "/me/university", 200, dev2, json={"university_id": 1})
+        second = await self.product(user=dev)
+        dev_trade = await self.create(second, ["campus_meetup"], user=dev2)
         dev_route = f"/purchase-requests/{dev_trade['id']}"
         await self.call("PATCH", dev_route, 200, dev, json={"action": "approve", "selected_method": "campus_meetup"})
         slots = await self.call("GET", "/meetup-slots", 200, dev)
@@ -384,13 +393,36 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         matched = await self.call("PUT", dev_route + "/meetup", 200, dev2, json=dev_point)
         self.assertEqual(matched["meetup"]["status"], "agreed")
         second = await self.product(user=dev)
-        cross = await self.create(second, ["campus_meetup"], user=foreign)
+        cross = await self.create(second, ["campus_meetup"])
         route = f"/purchase-requests/{cross['id']}"
-        await self.call("PATCH", route, 200, dev, json={"action": "approve", "selected_method": "campus_meetup"})
-        await self.call("GET", "/universities/1/meetup-points", 404, foreign)
-        points = await self.call("GET", f"/universities/1/meetup-points?request_id={cross['id']}", 200, foreign)
-        self.assertEqual([point["name"] for point in points], [f"地点{i}" for i in range(1, 6)])
-        await self.call("POST", f"/trades/product/{cross['id']}/messages", 201, foreign, json={"body": "相談"})
+        approved = await self.call("PATCH", route, 200, dev,
+                                   json={"action": "approve", "selected_method": "campus_meetup"})
+        self.assertEqual(approved["listing_university_id"], 2)
+        listed = await self.call("GET", "/me/purchase-requests?role=buyer", 200, self.buyer)
+        self.assertEqual(listed[0]["listing_university_id"], 2)
+        await self.call("GET", "/universities/2/meetup-points", 404, self.buyer)
+        points_path = f"/universities/2/meetup-points?request_id={cross['id']}"
+        for uid in (self.buyer, dev):
+            detail = await self.call("GET", route, 200, uid)
+            self.assertEqual(detail["listing_university_id"], 2)
+            points = await self.call("GET", points_path, 200, uid)
+            self.assertEqual([point["name"] for point in points], [f"地点{i}" for i in range(1, 6)])
+            await self.call("GET", points_path.replace("universities/2", "universities/1"), 404, uid)
+            await self.call("PUT", route + "/meetup", 404, uid, json={**dev_point, "point_id": 1})
+        for uid in (foreign, dev2):
+            await self.call("GET", points_path, 404, uid)
+        await self.call("POST", f"/trades/product/{cross['id']}/messages", 201, self.buyer, json={"body": "相談"})
+
+        # A matching choice saved before the listing-university rule cannot be used for payment.
+        old_choice = {**dev_point, "point_id": 1}
+        async with database_engine().begin() as conn:
+            await conn.execute(update(ProductPurchaseRequest).where(ProductPurchaseRequest.id == cross["id"])
+                               .values(buyer_meetup=old_choice, seller_meetup=old_choice))
+        await self.call("PATCH", route + "/pay", 409, self.buyer)
+        await self.call("PUT", route + "/meetup", 200, dev, json=dev_point)
+        agreed = await self.call("PUT", route + "/meetup", 200, self.buyer, json=dev_point)
+        self.assertEqual(agreed["meetup"]["status"], "agreed")
+        await self.call("PATCH", route + "/pay", 200, self.buyer)
 
     async def test_meetup_matching_and_receipt(self):
         product = await self.product()
