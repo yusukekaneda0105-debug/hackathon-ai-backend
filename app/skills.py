@@ -1,11 +1,11 @@
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select, update
 
-from app.models import Skill, SkillRequest
+from app.models import Skill, SkillRequest, utc_now
 from app.products import (
     MYSQL_INT_MAX,
     AuthenticatedUser,
@@ -169,14 +169,20 @@ async def list_skills(
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=MYSQL_INT_MAX)] = 0,
 ):
-    statement = select(Skill).order_by(Skill.id.desc()).limit(limit).offset(offset)
+    statement = (
+        select(Skill)
+        .where(Skill.withdrawn_at.is_(None))
+        .order_by(Skill.id.desc())
+        .limit(limit)
+        .offset(offset)
+    )
     return (await session.scalars(statement)).all()
 
 
 @router.get("/skills/{skill_id}", response_model=SkillResponse)
 async def get_skill(skill_id: ProductID, session: Session):
     skill = await session.get(Skill, skill_id)
-    if skill is None:
+    if skill is None or skill.withdrawn_at is not None:
         raise HTTPException(404, "Skill not found")
     return skill
 
@@ -198,7 +204,7 @@ async def update_skill(
     async with session.begin():
         # Request creation takes the same skill lock before reading its terms.
         skill = await session.get(Skill, skill_id, with_for_update=True)
-        if skill is None:
+        if skill is None or skill.withdrawn_at is not None:
             raise HTTPException(404, "Skill not found")
         if skill.seller_uid != user.uid:
             raise HTTPException(403, "Only the seller can edit this skill")
@@ -239,6 +245,30 @@ async def update_skill(
     return skill
 
 
+
+
+@router.post("/skills/{skill_id}/withdraw", status_code=204)
+async def withdraw_skill(
+    skill_id: ProductID, user: AuthenticatedUser, session: Session
+):
+    async with session.begin():
+        skill = await session.get(Skill, skill_id, with_for_update=True)
+        if skill is None or skill.withdrawn_at is not None:
+            raise HTTPException(404, "Skill not found")
+        if skill.seller_uid != user.uid:
+            raise HTTPException(403, "Only the seller can withdraw this skill")
+
+        active_request = (
+            select(SkillRequest.id)
+            .where(SkillRequest.skill_id == skill.id, SkillRequest.status.in_(ACTIVE_REQUEST_STATUSES))
+            .limit(1)
+            .with_for_update()
+        )
+        if await session.scalar(active_request) is not None:
+            raise HTTPException(409, "Skill has active requests")
+        skill.withdrawn_at = utc_now()
+    return Response(status_code=204)
+
 @router.post("/skills/{skill_id}/requests", response_model=SkillRequestResponse, status_code=201)
 async def create_skill_request(
     skill_id: ProductID,
@@ -248,7 +278,7 @@ async def create_skill_request(
 ):
     async with session.begin():
         skill = await session.get(Skill, skill_id, with_for_update=True)
-        if skill is None:
+        if skill is None or skill.withdrawn_at is not None:
             raise HTTPException(404, "Skill not found")
         if skill.seller_uid == user.uid:
             raise HTTPException(403, "You cannot request your own skill")
