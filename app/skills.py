@@ -5,8 +5,9 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select, update
 
-from app.models import Skill, SkillRequest
-from app.notifications import notify, utc_now
+from app.models import Skill, SkillRequest, utc_now
+from app.notifications import notify
+from app.universities import can_request_listing, can_view_listing, listing_scope
 from app.products import (
     MYSQL_INT_MAX,
     AuthenticatedUser,
@@ -88,6 +89,8 @@ class SkillResponse(SkillCreate):
 
     id: int
     seller_uid: str
+    university_id: int | None
+    is_global: bool
     status: Literal["active"] = "active"
     created_at: UTCDateTime
     updated_at: UTCDateTime
@@ -166,13 +169,13 @@ def describe_request(request: SkillRequest, skill: Skill) -> SkillRequestRespons
 
 @router.get("/skills", response_model=list[SkillResponse])
 async def list_skills(
-    session: Session,
+    session: Session, user: AuthenticatedUser,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=MYSQL_INT_MAX)] = 0,
 ):
     statement = (
         select(Skill)
-        .where(Skill.withdrawn_at.is_(None))
+        .where(Skill.withdrawn_at.is_(None), listing_scope(Skill, user))
         .order_by(Skill.id.desc())
         .limit(limit)
         .offset(offset)
@@ -181,9 +184,9 @@ async def list_skills(
 
 
 @router.get("/skills/{skill_id}", response_model=SkillResponse)
-async def get_skill(skill_id: ProductID, session: Session):
+async def get_skill(skill_id: ProductID, session: Session, user: AuthenticatedUser):
     skill = await session.get(Skill, skill_id)
-    if skill is None or skill.withdrawn_at is not None:
+    if skill is None or skill.withdrawn_at is not None or not can_view_listing(skill, user):
         raise HTTPException(404, "Skill not found")
     return skill
 
@@ -191,7 +194,7 @@ async def get_skill(skill_id: ProductID, session: Session):
 @router.post("/skills", response_model=SkillResponse, status_code=201)
 async def create_skill(body: SkillCreate, user: AuthenticatedUser, session: Session):
     verify_image_owner(body.image_path, user.uid)
-    skill = Skill(seller_uid=user.uid, **body.model_dump())
+    skill = Skill(seller_uid=user.uid, university_id=user.university_id, is_global=user.developer, **body.model_dump())
     async with session.begin():
         await ensure_user(session, user)
         session.add(skill)
@@ -279,7 +282,7 @@ async def create_skill_request(
 ):
     async with session.begin():
         skill = await session.get(Skill, skill_id, with_for_update=True)
-        if skill is None or skill.withdrawn_at is not None:
+        if skill is None or skill.withdrawn_at is not None or not await can_request_listing(session, skill, user):
             raise HTTPException(404, "Skill not found")
         if skill.seller_uid == user.uid:
             raise HTTPException(403, "You cannot request your own skill")
@@ -288,7 +291,7 @@ async def create_skill_request(
         request = SkillRequest(
             skill_id=skill.id,
             requester_uid=user.uid,
-            message=body.message,
+            message=body.message, cross_campus_allowed=user.developer or skill.is_global,
             skill_snapshot=skill_terms(skill, "at_request").model_dump(),
         )
         session.add(request)

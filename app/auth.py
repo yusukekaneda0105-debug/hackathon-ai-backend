@@ -19,6 +19,7 @@ class FirebaseUser:
     uid: str
     email: str | None
     display_name: str | None
+    email_verified: bool = False
 
 
 def require_user(
@@ -63,4 +64,5 @@ def require_user(
         uid=uid,
         email=email if isinstance(email, str) and len(email) <= 320 else None,
         display_name=name if isinstance(name, str) and len(name) <= 255 else None,
+        email_verified=claims.get("email_verified") is True,
     )

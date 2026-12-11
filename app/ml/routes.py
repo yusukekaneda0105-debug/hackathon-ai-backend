@@ -15,7 +15,8 @@ from app.ml.models import (
     same_cluster_distances,
 )
 from app.models import Product
-from app.products import MYSQL_INT_MAX, Condition, ProductResponse, Session
+from app.products import MYSQL_INT_MAX, AuthenticatedUser, Condition, ProductResponse, Session
+from app.universities import can_view_listing, listing_scope
 
 router = APIRouter(prefix="/api/v1/ml", tags=["machine learning"])
 CANDIDATE_LIMIT = 200
@@ -106,11 +107,11 @@ def rank_similar(product: Product, candidates: list[Product], limit: int) -> Sim
 @router.get("/similar-products", response_model=SimilarProducts)
 async def similar_products(
     product_id: Annotated[int, Query(gt=0, le=MYSQL_INT_MAX)],
-    session: Session,
+    session: Session, user: AuthenticatedUser,
     limit: Annotated[int, Query(ge=1, le=20)] = 6,
 ):
     product = await session.get(Product, product_id)
-    if product is None or product.withdrawn_at is not None:
+    if product is None or product.withdrawn_at is not None or not can_view_listing(product, user):
         raise HTTPException(404, "Product not found")
 
     statement = (
@@ -118,7 +119,7 @@ async def similar_products(
         .where(
             Product.id != product_id,
             Product.status == "available",
-            Product.withdrawn_at.is_(None),
+            Product.withdrawn_at.is_(None), listing_scope(Product, user),
         )
         .order_by(Product.id.desc())
         .limit(CANDIDATE_LIMIT)

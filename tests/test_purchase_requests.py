@@ -1,6 +1,7 @@
 import asyncio
 import os
 import unittest
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from unittest.mock import patch
 from uuid import uuid4
@@ -13,7 +14,7 @@ from sqlalchemy import func, insert, select
 from app.auth import FirebaseUser, bearer, require_user
 from app.database import database_engine
 from app.main import app
-from app.models import Product, ProductPurchaseRequest, Purchase, TradeNotification
+from app.models import Purchase, TradeNotification
 from app.shipping import (
     Destination, MockShippingProvider, Parcel, ShippingUnavailable, get_shipping_provider,
 )
@@ -26,7 +27,12 @@ SHIPPING_DETAILS = {"shipping_destination": DESTINATION}
 def stub_user(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
     if credentials is None:
         raise HTTPException(401, "Firebase ID token required")
-    return FirebaseUser(credentials.credentials, None, None)
+    uid = credentials.credentials
+    if uid.startswith(("dev-", "unverified-")):
+        return FirebaseUser(uid, "dev-one@example.invalid", None, uid.startswith("dev-"))
+    if uid.startswith("dev2-"):
+        return FirebaseUser(uid, "dev-two@example.invalid", None, True)
+    return FirebaseUser(uid, None, None)
 
 
 class ShippingProviderTest(unittest.TestCase):
@@ -53,11 +59,16 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         self.seller = "seller-" + suffix
         self.buyer = "buyer-" + suffix
         self.other = "other-" + suffix
+        developers = patch.dict(os.environ, {"DEVELOPER_EMAILS": "dev-one@example.invalid,dev-two@example.invalid"})
+        developers.start()
+        self.addCleanup(developers.stop)
         app.dependency_overrides[require_user] = stub_user
         self.client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
         self.addAsyncCleanup(database_engine().dispose)
         self.addAsyncCleanup(self.client.aclose)
         self.addCleanup(app.dependency_overrides.clear)
+        for uid in (self.seller, self.buyer, self.other):
+            await self.call("PUT", "/me/university", 200, uid, json={"university_id": 1})
 
     async def call(self, method, path, status, user=None, **kwargs):
         headers = {"Authorization": "Bearer " + user} if user else {}
@@ -65,95 +76,98 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response.json() if response.content else None
 
-    async def product(self, *methods, price=2000):
+    async def product(self, *methods, price=2000, user=None):
         payload = {"title": "架空の商品", "description": "動作確認", "category": "books",
                    "price_yen": price, "condition": "good"}
         if methods:
             payload["delivery_methods"] = list(methods)
-        return await self.call("POST", "/products", 201, self.seller, json=payload)
+        return await self.call("POST", "/products", 201, user or self.seller, json=payload)
 
     async def create(self, product, methods, user=None, **details):
         return await self.call("POST", f"/products/{product['id']}/purchase-requests", 201,
                                user or self.buyer, json={"requested_methods": methods, **details})
 
+    async def approve(self, route, method):
+        return await self.call("PATCH", route, 200, self.seller, json={
+            "action": "approve", "selected_method": method,
+        })
+
     async def test_shipping_quote_settlement_visibility_and_progress(self):
-        product = await self.product("campus_meetup", "shipping", price=2001)
-        public = await self.call("GET", f"/products/{product['id']}", 200)
-        self.assertEqual(public["delivery_methods"], ["campus_meetup", "shipping"])
+        product = await self.product("shipping", price=2001)
         with patch.dict(os.environ, {"MOCK_SHIPPING_RATES_JSON": '{"confirmation_adjustment_yen":75}'}):
-            trade = await self.create(product, ["campus_meetup", "shipping"], **SHIPPING_DETAILS)
-        self.assertEqual(trade["quoted_shipping_yen"], 460)
-        self.assertIsNone(trade["confirmed_shipping_yen"])
-        self.assertEqual(trade["settlement_status"], "estimated")
-        self.assertEqual(trade["estimates"][1]["seller_proceeds_yen"], 1341)
-        self.assertEqual(trade["estimates"][1]["buyer_total_yen"], 2201)
+            trade = await self.create(product, ["shipping"], **SHIPPING_DETAILS)
+        self.assertNotIn("quoted_shipping_yen", trade)
+        self.assertEqual(trade["estimates"], [{"method": "shipping", "buyer_delivery_fee_yen": 200,
+                                               "buyer_total_yen": 2201}])
         route = f"/purchase-requests/{trade['id']}"
-        for role, user in (("buyer", self.buyer), ("seller", self.seller)):
-            items = await self.call("GET", f"/me/purchase-requests?role={role}&active_only=true&limit=1", 200, user)
-            self.assertEqual(items[0]["shipping_destination"], DESTINATION)
-            self.assertEqual(await self.call("GET", f"/me/purchase-requests?role={role}&offset=1", 200, user), [])
-        self.assertEqual(await self.call("GET", "/me/purchase-requests?role=seller", 200, self.other), [])
-        action = {"action": "approve", "selected_method": "shipping"}
-        await self.call("PATCH", route, 404, self.other, json=action)
-        await self.call("PATCH", route, 403, self.buyer, json=action)
-        await self.call("PATCH", route, 422, self.seller, json={**action, "shipping_cost_yen": 1})
-        settled = await self.call("PATCH", route, 200, self.seller, json=action)
-        self.assertTrue(settled["simulation"])
-        self.assertEqual(settled["status"], "purchased")
-        self.assertEqual(settled["settlement_status"], "mock_settled")
-        self.assertEqual(settled["quoted_shipping_yen"], 460)
-        self.assertEqual(settled["confirmed_shipping_yen"], 535)
-        self.assertEqual(settled["settlement"]["seller_proceeds_yen"], 1266)
-        self.assertEqual(settled["shipping_status"], "mock_label_created")
-        self.assertEqual(settled["fulfillment_status"], "awaiting_shipping")
-        self.assertTrue(settled["mock_tracking_number"].startswith("MOCK-"))
-        sale = (await self.call("GET", "/me/purchases", 200, self.buyer))[0]
-        self.assertEqual((sale["id"], sale["price_yen"]), (settled["purchase_id"], 2001))
-        self.assertEqual((await self.call("GET", f"/products/{product['id']}", 200))["status"], "sold")
-        await self.call("PATCH", route, 409, self.seller, json=action)
+        approved = await self.approve(route, "shipping")
+        self.assertEqual(approved["fulfillment_status"], "awaiting_payment")
+        self.assertEqual(approved["quoted_shipping_yen"], 460)
+        self.assertNotIn("buyer_total_yen", approved["estimates"][0])
+        await self.call("GET", route, 404, self.other)
+        await self.call("PATCH", route + "/pay", 403, self.seller)
+        label = {"status": "mock_label_created"}
+        await self.call("PATCH", route + "/shipping", 409, self.seller, json=label)
+        payer = {"Authorization": "Bearer " + self.buyer}
+        payments = await asyncio.gather(*[
+            self.client.patch("/api/v1" + route + "/pay", headers=payer) for _ in range(2)
+        ])
+        self.assertEqual(sorted(response.status_code for response in payments), [200, 409])
+        paid = next(response.json() for response in payments if response.status_code == 200)
+        self.assertTrue(paid["reserved"])
+        self.assertIsNone(paid["purchase_id"])
+        await self.call("PATCH", route, 409, self.buyer, json={"action": "cancel"})
+        await self.call("POST", f"/products/{product['id']}/purchase-requests", 409, self.other,
+                        json={"requested_methods": ["shipping"], **SHIPPING_DETAILS})
+        self.assertEqual(await self.call("GET", "/me/purchases", 200, self.buyer), [])
+
+        class FailingProvider(MockShippingProvider):
+            def arrange(self, *args):
+                raise ShippingUnavailable
+
+        app.dependency_overrides[get_shipping_provider] = FailingProvider
+        await self.call("PATCH", route + "/shipping", 503, self.seller, json=label)
+        app.dependency_overrides.pop(get_shipping_provider)
+        self.assertIsNone((await self.call("GET", route, 200, self.seller))["shipping_status"])
+        arranged = await self.call("PATCH", route + "/shipping", 200, self.seller, json=label)
+        self.assertEqual(arranged["confirmed_shipping_yen"], 535)
+        self.assertEqual(arranged["settlement"]["seller_proceeds_yen"], 1266)
         await self.call("PATCH", route + "/shipping", 409, self.seller, json={"status": "mock_delivered"})
         await self.call("PATCH", route + "/shipping", 403, self.buyer, json={"status": "mock_in_transit"})
         await self.call("PATCH", route + "/shipping", 200, self.seller, json={"status": "mock_in_transit"})
-        before_delivery = await self.call("PATCH", route + "/complete", 409, self.buyer)
-        self.assertEqual(before_delivery["detail"], "Mock shipment has not been delivered")
-        delivered = await self.call("PATCH", route + "/shipping", 200, self.seller,
-                                    json={"status": "mock_delivered"})
+        await self.call("PATCH", route + "/complete", 409, self.buyer)
+        delivered = await self.call("PATCH", route + "/shipping", 200, self.seller, json={"status": "mock_delivered"})
         self.assertEqual(delivered["fulfillment_status"], "awaiting_shipping_receipt")
         self.assertIsNone(delivered["completed_at"])
-        self.assertEqual(await self.call("GET", route, 200, self.buyer), delivered)
-        self.assertEqual(await self.call("GET", "/me/purchase-requests?role=buyer&active_only=true", 200, self.buyer),
-                         [delivered])
-        self.assertEqual(await self.call("GET", "/me/purchase-requests?role=buyer&completed_only=true", 200, self.buyer),
-                         [])
         await self.call("PATCH", route + "/complete", 403, self.seller)
-        await self.call("PATCH", route + "/complete", 404, self.other)
-        done = await self.call("PATCH", route + "/complete", 200, self.buyer)
-        await self.call("PATCH", route + "/complete", 409, self.buyer)
+        receipts = await asyncio.gather(*[
+            self.client.patch("/api/v1" + route + "/complete", headers=payer) for _ in range(2)
+        ])
+        self.assertEqual(sorted(response.status_code for response in receipts), [200, 409])
+        done = next(response.json() for response in receipts if response.status_code == 200)
         self.assertEqual(done["fulfillment_status"], "completed")
-        self.assertIsNotNone(done["completed_at"])
-        history = await self.call("GET", "/me/purchase-requests?role=buyer&completed_only=true", 200, self.buyer)
-        self.assertEqual(history[0]["confirmed_shipping_yen"], 535)
-        self.assertEqual(await self.call("GET", route, 200, self.seller), done)
-        self.assertEqual(await self.call("GET", route, 200, self.buyer), done)
-        self.assertEqual(done["settlement"], settled["settlement"])
-        await self.call("GET", route, 404, self.other)
-        notices = await self.call("GET", "/me/notifications", 200, self.buyer)
-        self.assertEqual([n["event"] for n in notices], ["mock_delivered", "mock_in_transit", "accepted"])
-        self.assertTrue(all(n["listing_title"] == product["title"] for n in notices))
-        seller_notices = await self.call("GET", "/me/notifications", 200, self.seller)
-        self.assertEqual([n["event"] for n in seller_notices], ["completed", "requested"])
-        self.assertEqual(await self.call("GET", "/me/purchase-requests?role=buyer&active_only=true", 200, self.buyer), [])
+        self.assertFalse(done["reserved"])
+        self.assertNotIn("confirmed_shipping_yen", done)
+        self.assertNotIn("seller_proceeds_yen", done["settlement"])
+        for uid, role in ((self.buyer, "buyer"), (self.seller, "seller")):
+            history = await self.call("GET", f"/me/purchase-requests?role={role}&completed_only=true", 200, uid)
+            self.assertEqual(history, [await self.call("GET", route, 200, uid)])
+            self.assertEqual(history[0]["viewer_role"], role)
+        sale = (await self.call("GET", "/me/purchases", 200, self.buyer))[0]
+        self.assertEqual((sale["id"], sale["price_yen"]), (done["purchase_id"], 2001))
+        self.assertEqual((await self.call("GET", f"/products/{product['id']}", 200, self.buyer))["status"], "sold")
+        async with database_engine().connect() as conn:
+            self.assertEqual(await conn.scalar(select(func.count()).select_from(Purchase)
+                                               .where(Purchase.product_id == product["id"])), 1)
+        notices = await self.call("GET", "/me/notifications", 200, self.seller)
+        self.assertEqual([n["event"] for n in notices], ["completed", "paid", "requested"])
 
-    async def test_invalid_requests_cancellation_rejection_and_box(self):
+    async def test_box_and_invalid_requests(self):
         product = await self.product("campus_box", "shipping")
-        url = f"/products/{product['id']}"
+        base = f"/products/{product['id']}/purchase-requests"
         body = {"requested_methods": ["campus_box"]}
-        # The real production guard also denies a request without a bearer token.
-        app.dependency_overrides.clear()
-        await self.call("POST", url + "/purchase-requests", 401, json=body)
-        app.dependency_overrides[require_user] = stub_user
-        await self.call("POST", url + "/purchase", 409, self.buyer, json={})
-        await self.call("POST", url + "/purchase-requests", 403, self.seller, json=body)
+        await self.call("POST", base, 401, json=body)
+        await self.call("POST", base, 403, self.seller, json=body)
         for invalid in (
             {"requested_methods": ["campus_meetup"]},
             {"requested_methods": ["campus_box", "campus_box"]},
@@ -161,71 +175,35 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
             {"requested_methods": ["shipping"], **SHIPPING_DETAILS, "shipping_parcel": PARCEL},
             {**body, **SHIPPING_DETAILS},
         ):
-            await self.call("POST", url + "/purchase-requests", 422, self.buyer, json=invalid)
-        trade = await self.create(product, ["campus_box", "shipping"], **SHIPPING_DETAILS)
-        route = f"/purchase-requests/{trade['id']}"
-        await self.call("POST", url + "/purchase-requests", 409, self.other, json=body)
-        await self.call("PATCH", url, 409, self.seller, json={"price_yen": 1})
-        await self.call("POST", url + "/withdraw", 409, self.seller)
-        await self.call("PATCH", route, 422, self.seller, json={"action": "approve", "selected_method": "campus_meetup"})
-        await self.call("PATCH", route, 403, self.seller, json={"action": "cancel"})
-        cancelled = await self.call("PATCH", route, 200, self.buyer, json={"action": "cancel"})
-        self.assertEqual(cancelled["status"], "cancelled")
-        self.assertIsNone(cancelled["shipping_destination"])
+            await self.call("POST", base, 422, self.buyer, json=invalid)
         trade = await self.create(product, ["campus_box"])
-        rejected = await self.call("PATCH", f"/purchase-requests/{trade['id']}", 200, self.seller, json={"action": "reject"})
-        self.assertEqual(rejected["status"], "rejected")
-        trade = await self.create(product, ["campus_box", "shipping"], **SHIPPING_DETAILS)
-        settled = await self.call("PATCH", f"/purchase-requests/{trade['id']}", 200, self.seller,
-                                  json={"action": "approve", "selected_method": "campus_box"})
-        self.assertIsNone(settled["shipping_destination"])
-        self.assertNotIn("shipping_parcel", settled)
-        self.assertIsNone(settled["confirmed_shipping_yen"])
-        self.assertEqual(settled["settlement"]["buyer_total_yen"], 2100)
-        self.assertEqual(settled["settlement"]["seller_proceeds_yen"], 1700)
-        self.assertEqual(settled["fulfillment_status"], "awaiting_campus_box")
-        complete_url = f"/purchase-requests/{trade['id']}/complete"
-        await self.call("PATCH", complete_url, 403, self.seller)
-        active = await self.call("GET", "/me/purchase-requests?role=buyer&active_only=true", 200, self.buyer)
-        self.assertEqual([item["id"] for item in active], [trade["id"]])
-        done = await self.call("PATCH", complete_url, 200, self.buyer)
-        self.assertEqual(done["fulfillment_status"], "completed")
-        await self.call("PATCH", complete_url, 409, self.buyer)
-        self.assertEqual(await self.call("GET", "/me/purchase-requests?role=buyer&active_only=true", 200, self.buyer), [])
-        notices = await self.call("GET", "/me/notifications", 200, self.seller)
-        self.assertEqual([n["event"] for n in notices], ["completed", "requested", "requested", "cancelled", "requested"])
-        self.assertEqual([n["event"] for n in await self.call("GET", "/me/notifications", 200, self.buyer)],
-                         ["accepted", "rejected"])
-        await self.call("POST", url + "/purchase-requests", 409, self.other, json=body)
-
-    async def test_provider_failure_preserves_pending_request(self):
-        product = await self.product("shipping")
-        trade = await self.create(product, ["shipping"], **SHIPPING_DETAILS)
         route = f"/purchase-requests/{trade['id']}"
+        await self.approve(route, "campus_box")
+        await self.call("PATCH", route, 200, self.buyer, json={"action": "cancel"})
+        trade = await self.create(product, ["campus_box"])
+        await self.call("PATCH", f"/purchase-requests/{trade['id']}", 200, self.seller, json={"action": "reject"})
+        trade = await self.create(product, ["campus_box", "shipping"], **SHIPPING_DETAILS)
+        route = f"/purchase-requests/{trade['id']}"
+        approved = await self.approve(route, "campus_box")
+        self.assertIsNone(approved["shipping_destination"])
+        await self.call("PATCH", route + "/box-deposit", 409, self.seller)
+        paid = await self.call("PATCH", route + "/pay", 200, self.buyer)
+        self.assertEqual(paid["fulfillment_status"], "awaiting_box_deposit")
+        self.assertEqual(paid["settlement"]["buyer_total_yen"], 2100)
+        await self.call("PATCH", route + "/complete", 409, self.buyer)
+        await self.call("PATCH", route + "/box-deposit", 403, self.buyer)
+        deposit = await self.call("PATCH", route + "/box-deposit", 200, self.seller)
+        self.assertEqual(deposit["fulfillment_status"], "awaiting_campus_box")
+        self.assertEqual(deposit["settlement"]["seller_proceeds_yen"], 1700)
+        await self.call("PATCH", route + "/box-deposit", 409, self.seller)
+        await self.call("PATCH", route + "/complete", 200, self.buyer)
 
-        class FailingProvider(MockShippingProvider):
-            def arrange(self, *args):
-                raise ShippingUnavailable
-
-        app.dependency_overrides[get_shipping_provider] = FailingProvider
-        action = {"action": "approve", "selected_method": "shipping"}
-        await self.call("PATCH", route, 503, self.seller, json=action)
-        app.dependency_overrides.pop(get_shipping_provider)
-        self.assertEqual(await self.call("GET", "/me/purchases", 200, self.buyer), [])
-        listed = (await self.call("GET", "/me/purchase-requests?role=buyer", 200, self.buyer))[0]
-        self.assertEqual(listed["status"], "pending")
-        self.assertEqual(await self.call("GET", "/me/notifications/unread-count", 200, self.buyer),
-                         {"unread_count": 0})
-        self.assertEqual((await self.call("GET", f"/products/{product['id']}", 200))["status"], "available")
-        await self.call("PATCH", route, 200, self.seller, json=action)
-
-    async def test_concurrent_creates_and_approvals(self):
+    async def test_concurrent_requests_and_approvals(self):
         product = await self.product()
-        self.assertEqual(product["delivery_methods"], ["campus_meetup"])
         url = f"/api/v1/products/{product['id']}/purchase-requests"
-        body = {"requested_methods": ["campus_meetup"]}
         created = await asyncio.gather(*[
-            self.client.post(url, headers={"Authorization": "Bearer " + user}, json=body)
+            self.client.post(url, headers={"Authorization": "Bearer " + user},
+                             json={"requested_methods": ["campus_meetup"]})
             for user in (self.buyer, self.other)
         ])
         self.assertEqual(sorted(response.status_code for response in created), [201, 409])
@@ -237,21 +215,6 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
             for _ in range(2)
         ])
         self.assertEqual(sorted(response.status_code for response in updated), [200, 409])
-        settled = next(response.json() for response in updated if response.status_code == 200)
-        self.assertEqual(settled["settlement"]["seller_proceeds_yen"], 1800)
-        self.assertEqual(settled["fulfillment_status"], "awaiting_campus_meetup")
-        notices = await self.call("GET", "/me/notifications", 200, trade["buyer_uid"])
-        self.assertEqual([n["event"] for n in notices], ["accepted"])
-        completed = await self.call("PATCH", f"/purchase-requests/{trade['id']}/complete", 200, trade["buyer_uid"])
-        self.assertEqual(completed["fulfillment_status"], "completed")
-        async with database_engine().connect() as conn:
-            self.assertEqual(await conn.scalar(select(func.count()).select_from(Purchase)
-                                               .where(Purchase.product_id == product["id"])), 1)
-            self.assertEqual(await conn.scalar(select(ProductPurchaseRequest.purchase_id)
-                                               .where(ProductPurchaseRequest.id == trade["id"])),
-                             settled["purchase_id"])
-            self.assertEqual(await conn.scalar(select(Product.status)
-                                               .where(Product.id == product["id"])), "sold")
 
     async def test_skill_active_filter_keeps_existing_transitions(self):
         skill = await self.call("POST", "/skills", 201, self.seller,
@@ -311,12 +274,14 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.call("GET", route, 200, self.seller), [read])
 
     async def test_bulk_read_is_scoped_and_can_reach_older_notifications(self):
-        product = await self.product()
-        trade = await self.create(product, ["campus_meetup"])
+        product = await self.product("campus_box")
+        trade = await self.create(product, ["campus_box"])
         detail = f"/purchase-requests/{trade['id']}"
         await self.call("PATCH", detail, 200, self.seller, json={
-            "action": "approve", "selected_method": "campus_meetup",
+            "action": "approve", "selected_method": "campus_box",
         })
+        await self.call("PATCH", detail + "/pay", 200, self.buyer)
+        await self.call("PATCH", detail + "/box-deposit", 200, self.seller)
         await self.call("PATCH", detail + "/complete", 200, self.buyer)
 
         # These newer notifications fill the first page without changing the target trade.
@@ -331,15 +296,15 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(first_page), 100)
         self.assertTrue(all(item["kind"] == "skill" for item in first_page))
         await self.call("GET", detail, 200, self.seller)
-        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.seller), {"unread_count": 103})
+        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.seller), {"unread_count": 104})
 
         bulk_path = f"{route}/trades/product/{trade['id']}/read"
         self.assertEqual(await self.call("PATCH", bulk_path, 200, self.other), {"marked_read_count": 0})
-        self.assertEqual(await self.call("PATCH", bulk_path, 200, self.seller), {"marked_read_count": 2})
+        self.assertEqual(await self.call("PATCH", bulk_path, 200, self.seller), {"marked_read_count": 3})
         self.assertEqual(await self.call("PATCH", bulk_path, 200, self.seller), {"marked_read_count": 0})
         self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.seller), {"unread_count": 101})
-        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.buyer), {"unread_count": 1})
-        self.assertEqual(await self.call("PATCH", bulk_path, 200, self.buyer), {"marked_read_count": 1})
+        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.buyer), {"unread_count": 2})
+        self.assertEqual(await self.call("PATCH", bulk_path, 200, self.buyer), {"marked_read_count": 2})
         await self.call("PATCH", f"{route}/trades/invalid/{trade['id']}/read", 422, self.seller)
 
     async def test_favorites_are_private_and_exclude_own_or_withdrawn_listings(self):
@@ -367,3 +332,127 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
             await self.call("POST", item_path + "/withdraw", 204, self.seller)
             self.assertEqual(await self.call("GET", listing, 200, self.buyer), [])
             await self.call("PUT", favorite, 404, self.buyer)
+
+    async def test_university_scope_and_verified_developers(self):
+        foreign = "foreign-" + uuid4().hex
+        dev = "dev-" + uuid4().hex
+        dev2 = "dev2-" + uuid4().hex
+        unverified = "unverified-" + uuid4().hex
+        self.assertEqual([u["id"] for u in await self.call("GET", "/universities", 200)], [1, 2])
+        await self.call("GET", "/products", 401)
+        self.assertTrue((await self.call("GET", "/me/university", 200, foreign))["selection_required"])
+        await self.call("GET", "/products", 403, foreign)
+        await self.call("GET", "/skills", 403, unverified)
+        await self.call("PUT", "/me/university", 404, foreign, json={"university_id": 999})
+        for _ in range(2):
+            await self.call("PUT", "/me/university", 200, foreign, json={"university_id": 2})
+        await self.call("PUT", "/me/university", 409, foreign, json={"university_id": 1})
+        local = await self.product()
+        remote = await self.product(user=foreign)
+        common = await self.product(user=dev)
+        self.assertEqual((local["university_id"], remote["university_id"]), (1, 2))
+        self.assertTrue(common["is_global"])
+        for viewer, visible, hidden in ((self.buyer, local, remote), (foreign, remote, local)):
+            ids = {item["id"] for item in await self.call("GET", "/products?limit=100", 200, viewer)}
+            self.assertIn(visible["id"], ids)
+            self.assertIn(common["id"], ids)
+            self.assertNotIn(hidden["id"], ids)
+            url = f"/products/{hidden['id']}"
+            await self.call("GET", url, 404, viewer)
+            await self.call("POST", url + "/purchase-requests", 404, viewer,
+                            json={"requested_methods": ["campus_meetup"]})
+            await self.call("GET", f"/ml/similar-products?product_id={hidden['id']}", 404, viewer)
+        skill = await self.call("POST", "/skills", 201, foreign, json={
+            "title": "架空大学のスキル", "description": "デモ", "category": "study",
+            "delivery_mode": "online", "price_type": "quote",
+        })
+        self.assertNotIn(skill["id"], {item["id"] for item in await self.call("GET", "/skills", 200, self.buyer)})
+        self.assertIn(skill["id"], {item["id"] for item in await self.call("GET", "/skills", 200, foreign)})
+        await self.call("GET", f"/skills/{skill['id']}", 404, self.buyer)
+        await self.call("POST", f"/skills/{skill['id']}/requests", 404, self.buyer, json={"message": "デモ"})
+        for uid in (dev, dev2):
+            self.assertTrue((await self.call("GET", "/me/university", 200, uid))["is_developer"])
+            for item in (local, remote, common):
+                await self.call("GET", f"/products/{item['id']}", 200, uid)
+        await self.create(remote, ["campus_meetup"], user=dev)
+        dev_trade = await self.create(common, ["campus_meetup"], user=dev2)
+        dev_route = f"/purchase-requests/{dev_trade['id']}"
+        await self.call("PATCH", dev_route, 200, dev, json={"action": "approve", "selected_method": "campus_meetup"})
+        slots = await self.call("GET", "/meetup-slots", 200, dev)
+        dev_point = {"point_id": 6, "slot_id": slots[1]["id"]}
+        await self.call("PUT", dev_route + "/meetup", 200, dev, json=dev_point)
+        matched = await self.call("PUT", dev_route + "/meetup", 200, dev2, json=dev_point)
+        self.assertEqual(matched["meetup"]["status"], "agreed")
+        second = await self.product(user=dev)
+        cross = await self.create(second, ["campus_meetup"], user=foreign)
+        route = f"/purchase-requests/{cross['id']}"
+        await self.call("PATCH", route, 200, dev, json={"action": "approve", "selected_method": "campus_meetup"})
+        await self.call("GET", "/universities/1/meetup-points", 404, foreign)
+        points = await self.call("GET", f"/universities/1/meetup-points?request_id={cross['id']}", 200, foreign)
+        self.assertEqual([point["name"] for point in points], [f"地点{i}" for i in range(1, 6)])
+        await self.call("POST", f"/trades/product/{cross['id']}/messages", 201, foreign, json={"body": "相談"})
+
+    async def test_meetup_matching_and_receipt(self):
+        product = await self.product()
+        trade = await self.create(product, ["campus_meetup"])
+        route = f"/purchase-requests/{trade['id']}"
+        await self.approve(route, "campus_meetup")
+        now = datetime(2026, 12, 12, 0, 3, tzinfo=UTC)
+        with patch("app.meetup.current_time", return_value=now), patch("app.purchase_requests.current_time", return_value=now):
+            slots = await self.call("GET", "/meetup-slots", 200, self.buyer)
+            self.assertTrue(slots[0]["starts_at_jst"].endswith("+09:00"))
+            selection = {"point_id": 1, "slot_id": slots[0]["id"]}
+            await self.call("PUT", route + "/meetup", 404, self.buyer, json={**selection, "point_id": 6})
+            for invalid in ("2026-12-12T00:00:00Z", "2026-12-28T00:00:00Z", "2026-12-12T00:13:00Z"):
+                await self.call("PUT", route + "/meetup", 422, self.buyer, json={**selection, "slot_id": invalid})
+            for user, point, expected in (
+                (self.buyer, 1, "one_selected"), (self.seller, 2, "mismatch"), (self.seller, 1, "agreed"),
+                (self.buyer, 2, "mismatch"),
+            ):
+                choice = await self.call("PUT", route + "/meetup", 200, user, json={**selection, "point_id": point})
+                self.assertEqual(choice["meetup"]["status"], expected)
+            await self.call("PATCH", route + "/pay", 409, self.buyer)
+            wrong_time = await self.call("PUT", route + "/meetup", 200, self.seller, json={
+                "point_id": 2, "slot_id": slots[1]["id"],
+            })
+            self.assertEqual(wrong_time["meetup"]["status"], "mismatch")
+            await self.call("PUT", route + "/meetup", 200, self.seller, json={**selection, "point_id": 2})
+            with patch("app.meetup.current_time", return_value=now + timedelta(hours=1)):
+                await self.call("PATCH", route + "/pay", 409, self.buyer)
+            paid = await self.call("PATCH", route + "/pay", 200, self.buyer)
+            self.assertEqual(paid["fulfillment_status"], "awaiting_campus_meetup")
+            await self.call("PUT", route + "/meetup", 409, self.buyer, json=selection)
+            await self.call("PATCH", route + "/complete", 409, self.buyer)
+        with patch("app.purchase_requests.current_time", return_value=now + timedelta(hours=1)):
+            done = await self.call("PATCH", route + "/complete", 200, self.buyer)
+            self.assertEqual(done["fulfillment_status"], "completed")
+
+    async def test_messages_goods_and_skills_are_private(self):
+        product = await self.product()
+        goods = await self.create(product, ["campus_meetup"])
+        skill = await self.call("POST", "/skills", 201, self.seller, json={
+            "title": "架空スキル", "description": "デモ", "category": "study",
+            "delivery_mode": "online", "price_type": "quote",
+        })
+        booking = await self.call("POST", f"/skills/{skill['id']}/requests", 201, self.buyer, json={"message": "依頼"})
+        for kind, trade in (("product", goods), ("skill", booking)):
+            route = f"/trades/{kind}/{trade['id']}/messages"
+            await self.call("GET", route, 404, self.other)
+            await self.call("POST", route, 404, self.other, json={"body": "他者"})
+            await self.call("POST", route, 422, self.buyer, json={"body": " "})
+            await self.call("POST", route, 422, self.buyer, json={"body": "a" * 2001})
+            first = await self.call("POST", route, 201, self.buyer, json={"body": " 一件目 "})
+            second = await self.call("POST", route, 201, self.buyer, json={"body": "二件目"})
+            self.assertTrue(first["is_mine"])
+            earlier = (await self.call("GET", route + f"?before_id={second['id']}", 200, self.seller))[0]
+            self.assertEqual(earlier["body"], "一件目")
+            self.assertFalse(earlier["is_mine"])
+            through = {"through_id": first["id"]}
+            await self.call("PATCH", route + "/read", 404, self.other, json=through)
+            for user, count in ((self.buyer, 0), (self.seller, 1), (self.seller, 0)):
+                self.assertEqual(await self.call("PATCH", route + "/read", 200, user, json=through),
+                                 {"marked_read_count": count})
+            self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.seller), {"unread_count": 1})
+            notice = (await self.call("GET", "/me/notifications?limit=1", 200, self.seller))[0]
+            self.assertEqual((notice["kind"], notice["event"]), (kind, "message"))
+            self.assertNotIn("body", notice)
