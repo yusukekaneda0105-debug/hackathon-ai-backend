@@ -8,12 +8,12 @@ from uuid import uuid4
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
 
 from app.auth import FirebaseUser, bearer, require_user
 from app.database import database_engine
 from app.main import app
-from app.models import Product, ProductPurchaseRequest, Purchase
+from app.models import Product, ProductPurchaseRequest, Purchase, TradeNotification
 from app.shipping import (
     Destination, MockShippingProvider, Parcel, ShippingUnavailable, get_shipping_provider,
 )
@@ -114,15 +114,34 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         await self.call("PATCH", route + "/shipping", 409, self.seller, json={"status": "mock_delivered"})
         await self.call("PATCH", route + "/shipping", 403, self.buyer, json={"status": "mock_in_transit"})
         await self.call("PATCH", route + "/shipping", 200, self.seller, json={"status": "mock_in_transit"})
-        done = await self.call("PATCH", route + "/shipping", 200, self.seller, json={"status": "mock_delivered"})
+        before_delivery = await self.call("PATCH", route + "/complete", 409, self.buyer)
+        self.assertEqual(before_delivery["detail"], "Mock shipment has not been delivered")
+        delivered = await self.call("PATCH", route + "/shipping", 200, self.seller,
+                                    json={"status": "mock_delivered"})
+        self.assertEqual(delivered["fulfillment_status"], "awaiting_shipping_receipt")
+        self.assertIsNone(delivered["completed_at"])
+        self.assertEqual(await self.call("GET", route, 200, self.buyer), delivered)
+        self.assertEqual(await self.call("GET", "/me/purchase-requests?role=buyer&active_only=true", 200, self.buyer),
+                         [delivered])
+        self.assertEqual(await self.call("GET", "/me/purchase-requests?role=buyer&completed_only=true", 200, self.buyer),
+                         [])
+        await self.call("PATCH", route + "/complete", 403, self.seller)
+        await self.call("PATCH", route + "/complete", 404, self.other)
+        done = await self.call("PATCH", route + "/complete", 200, self.buyer)
+        await self.call("PATCH", route + "/complete", 409, self.buyer)
         self.assertEqual(done["fulfillment_status"], "completed")
         self.assertIsNotNone(done["completed_at"])
         history = await self.call("GET", "/me/purchase-requests?role=buyer&completed_only=true", 200, self.buyer)
         self.assertEqual(history[0]["confirmed_shipping_yen"], 535)
         self.assertEqual(await self.call("GET", route, 200, self.seller), done)
+        self.assertEqual(await self.call("GET", route, 200, self.buyer), done)
+        self.assertEqual(done["settlement"], settled["settlement"])
         await self.call("GET", route, 404, self.other)
         notices = await self.call("GET", "/me/notifications", 200, self.buyer)
         self.assertEqual([n["event"] for n in notices], ["mock_delivered", "mock_in_transit", "accepted"])
+        self.assertTrue(all(n["listing_title"] == product["title"] for n in notices))
+        seller_notices = await self.call("GET", "/me/notifications", 200, self.seller)
+        self.assertEqual([n["event"] for n in seller_notices], ["completed", "requested"])
         self.assertEqual(await self.call("GET", "/me/purchase-requests?role=buyer&active_only=true", 200, self.buyer), [])
 
     async def test_invalid_requests_cancellation_rejection_and_box(self):
@@ -254,6 +273,12 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
             notices = await self.call("GET", "/me/notifications", 200, user)
             self.assertEqual([n["event"] for n in notices], expected)
             self.assertTrue(all(n["kind"] == "skill" and n["request_id"] == item["id"] for n in notices))
+            self.assertTrue(all(n["listing_title"] == skill["title"] for n in notices))
+
+        bulk_path = f"/me/notifications/trades/skill/{item['id']}/read"
+        self.assertEqual(await self.call("PATCH", bulk_path, 200, self.buyer), {"marked_read_count": 2})
+        self.assertEqual(await self.call("GET", "/me/notifications/unread-count", 200, self.seller),
+                         {"unread_count": 1})
 
         for actor, action, recipient, event in (
             (self.buyer, "cancelled", self.seller, "cancelled"),
@@ -279,10 +304,43 @@ class PurchaseRequestTest(unittest.IsolatedAsyncioTestCase):
         await self.call("GET", route, 401)
         read = await self.call("PATCH", read_route, 200, self.seller)
         self.assertIsNotNone(read["read_at"])
+        self.assertEqual(read["listing_title"], product["title"])
         self.assertEqual(await self.call("PATCH", read_route, 200, self.seller), read)
         self.assertEqual(await self.call("GET", route + "?unread_only=true", 200, self.seller), [])
         self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.seller), {"unread_count": 0})
         self.assertEqual(await self.call("GET", route, 200, self.seller), [read])
+
+    async def test_bulk_read_is_scoped_and_can_reach_older_notifications(self):
+        product = await self.product()
+        trade = await self.create(product, ["campus_meetup"])
+        detail = f"/purchase-requests/{trade['id']}"
+        await self.call("PATCH", detail, 200, self.seller, json={
+            "action": "approve", "selected_method": "campus_meetup",
+        })
+        await self.call("PATCH", detail + "/complete", 200, self.buyer)
+
+        # These newer notifications fill the first page without changing the target trade.
+        fixture_start = 1_000_000 + trade["id"] * 128
+        async with database_engine().begin() as conn:
+            await conn.execute(insert(TradeNotification), [
+                {"recipient_uid": self.seller, "kind": "skill", "request_id": fixture_start + i,
+                 "event": "requested"} for i in range(101)
+            ])
+        route = "/me/notifications"
+        first_page = await self.call("GET", route + "?unread_only=true&limit=100", 200, self.seller)
+        self.assertEqual(len(first_page), 100)
+        self.assertTrue(all(item["kind"] == "skill" for item in first_page))
+        await self.call("GET", detail, 200, self.seller)
+        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.seller), {"unread_count": 103})
+
+        bulk_path = f"{route}/trades/product/{trade['id']}/read"
+        self.assertEqual(await self.call("PATCH", bulk_path, 200, self.other), {"marked_read_count": 0})
+        self.assertEqual(await self.call("PATCH", bulk_path, 200, self.seller), {"marked_read_count": 2})
+        self.assertEqual(await self.call("PATCH", bulk_path, 200, self.seller), {"marked_read_count": 0})
+        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.seller), {"unread_count": 101})
+        self.assertEqual(await self.call("GET", route + "/unread-count", 200, self.buyer), {"unread_count": 1})
+        self.assertEqual(await self.call("PATCH", bulk_path, 200, self.buyer), {"marked_read_count": 1})
+        await self.call("PATCH", f"{route}/trades/invalid/{trade['id']}/read", 422, self.seller)
 
     async def test_favorites_are_private_and_exclude_own_or_withdrawn_listings(self):
         product = await self.product()

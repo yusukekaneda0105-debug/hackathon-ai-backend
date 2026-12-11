@@ -22,7 +22,8 @@ Provider = Annotated[ShippingProvider, Depends(get_shipping_provider)]
 TradeStatus = Literal["pending", "purchased", "rejected", "cancelled"]
 Role = Literal["buyer", "seller"]
 FulfillmentStatus = Literal[
-    "awaiting_campus_meetup", "awaiting_campus_box", "awaiting_shipping", "completed"
+    "awaiting_campus_meetup", "awaiting_campus_box", "awaiting_shipping",
+    "awaiting_shipping_receipt", "completed"
 ]
 APPROVED_NEXT_STEP = {
     "campus_meetup": "awaiting_campus_meetup",
@@ -131,8 +132,10 @@ def describe_trade(trade: ProductPurchaseRequest, product: Product) -> TradeResp
         ]
     settled = Fees.model_validate(trade.settlement) if trade.settlement is not None else None
     fulfillment = APPROVED_NEXT_STEP.get(trade.selected_method)
-    if trade.completed_at is not None or trade.shipping_status == "mock_delivered":
+    if trade.completed_at is not None:
         fulfillment = "completed"
+    elif trade.shipping_status == "mock_delivered":
+        fulfillment = "awaiting_shipping_receipt"
     settlement_status = {"pending": "estimated", "purchased": "mock_settled"}
     return TradeResponse(
         id=trade.id, product_id=product.id, product=PurchasedProduct.model_validate(product),
@@ -207,13 +210,11 @@ async def list_my_purchase_requests(
         awaiting_fulfillment = (
             (ProductPurchaseRequest.status == "purchased")
             & ProductPurchaseRequest.completed_at.is_(None)
-            & ProductPurchaseRequest.shipping_status.is_distinct_from("mock_delivered")
         )
         statement = statement.where((ProductPurchaseRequest.status == "pending") | awaiting_fulfillment)
     if page.completed_only:
         statement = statement.where(
             ProductPurchaseRequest.completed_at.is_not(None)
-            | (ProductPurchaseRequest.shipping_status == "mock_delivered")
         )
     return [describe_trade(trade, product) for trade, product in await session.execute(statement)]
 
@@ -324,14 +325,12 @@ async def update_mock_shipping(
         if NEXT_SHIPPING_STATUS.get(trade.shipping_status) != body.status:
             raise HTTPException(409, "Invalid mock shipping status transition")
         trade.shipping_status = body.status
-        if body.status == "mock_delivered":
-            trade.completed_at = utc_now()
         notify(session, trade.buyer_uid, "product", trade.id, body.status)
     return describe_trade(trade, product)
 
 
 @router.patch("/purchase-requests/{request_id}/complete", response_model=TradeResponse)
-async def complete_campus_fulfillment(
+async def confirm_receipt(
     request_id: ProductID, user: AuthenticatedUser, session: Session,
 ):
     async with session.begin():
@@ -340,10 +339,12 @@ async def complete_campus_fulfillment(
             raise HTTPException(403, "This action is not allowed for your role")
         if (
             trade.status != "purchased"
-            or trade.selected_method not in {"campus_meetup", "campus_box"}
             or trade.completed_at is not None
+            or trade.selected_method is None
         ):
-            raise HTTPException(409, "Purchase is not awaiting campus receipt")
+            raise HTTPException(409, "Purchase is not awaiting receipt")
+        if trade.selected_method == "shipping" and trade.shipping_status != "mock_delivered":
+            raise HTTPException(409, "Mock shipment has not been delivered")
         trade.completed_at = utc_now()
         notify(session, product.seller_uid, "product", trade.id, "completed")
     return describe_trade(trade, product)

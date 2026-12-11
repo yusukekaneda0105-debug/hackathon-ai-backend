@@ -261,7 +261,7 @@
 | `GET /api/v1/purchase-requests/{request_id}` | 当事者が状態・送料・模擬精算を取得。完了後も `200` |
 | `PATCH /api/v1/purchase-requests/{request_id}` | 出品者が承認または拒否、購入者が保留中の依頼を取消。 `200` |
 | `PATCH /api/v1/purchase-requests/{request_id}/shipping` | 出品者が模擬配送状態を次へ進める。 `200` |
-| `PATCH /api/v1/purchase-requests/{request_id}/complete` | 購入者が手渡し・ボックスの模擬受け取りを確認。本文なし、`200` |
+| `PATCH /api/v1/purchase-requests/{request_id}/complete` | 購入者本人が受け取りを確認して取引を完了。本文なし、`200` |
 
 商品登録・編集の `delivery_methods` と依頼の `requested_methods` は重複のない1〜3件の配列です。
 
@@ -301,15 +301,27 @@
 
 承認時、最終方法が配送なら、MockShippingProvider が模擬追跡番号、初期状態 `mock_label_created`、確定送料を返します。出品者は送料を入力・変更できません。配送先を外部へ送信する処理はありません。`PATCH .../shipping` は出品者が `{"status":"mock_in_transit"}`、続いて `{"status":"mock_delivered"}` を送って進めます。配送以外の取引に配送状態はありません。状態の飛び越し・逆戻り・再設定は `409` です。
 
-購入が確定した後の `status` は `purchased` のままです。`fulfillment_status` と `completed_at` で受け取りの進行を確認します。
+購入が確定した後の `status` は `purchased` のままです。模擬配達済みは配送状態で、取引完了は購入者の受取確認で記録します。`fulfillment_status` と `completed_at` で受け取りの進行を確認します。
 
 | 最終方法 | 承認直後の `fulfillment_status` | 完了条件 |
 | --- | --- | --- |
 | `campus_meetup` | `awaiting_campus_meetup` | 購入者が `PATCH .../complete` |
 | `campus_box` | `awaiting_campus_box` | 購入者が `PATCH .../complete` |
-| `shipping` | `awaiting_shipping` | 出品者が模擬配送を `mock_delivered` に進める |
+| `shipping` | `awaiting_shipping`。出品者が模擬配送を `mock_delivered` に進めると `awaiting_shipping_receipt` | 購入者が配達後に `PATCH .../complete` |
 
-完了すると `fulfillment_status: "completed"` と `completed_at` が返り、取引中一覧から外れます。完了済みの再更新は `409` です。旧版で既に模擬配達済みの場合も完了として扱い、完了日時が記録されていなければ `completed_at` は `null` です。保留・拒否・取消では `fulfillment_status` と `completed_at` は `null` です。詳細 API と全件一覧には拒否・取消・完了後も残ります。モノ・スキルの取引詳細は非当事者に `404` です。
+受取確認は `PATCH /api/v1/purchase-requests/18/complete` に Bearer トークンを付けて本文なしで送ります。出品者は `403`、非当事者は `404`、配送が未配達の場合は `409` と `{"detail":"Mock shipment has not been delivered"}`、購入未確定や受取確認済みの場合も `409` です。
+
+成功時は `200` と取引オブジェクトを返します。受取確認で変わる項目の例です。
+
+```json
+{
+  "fulfillment_status": "completed",
+  "completed_at": "2026-12-12T02:00:00Z",
+  "shipping_status": "mock_delivered"
+}
+```
+
+完了すると取引中一覧から外れ、出品者に `completed` 通知が届きます。購入者・出品者は完了後も詳細 API で送料・模擬精算を参照できます。以前に完了日時が記録された取引は完了履歴に残ります。模擬配達済みで日時のない取引は `awaiting_shipping_receipt` として受取確認を受け付けます。保留・拒否・取消では `fulfillment_status` と `completed_at` は `null` です。詳細 API と全件一覧には拒否・取消・完了後も残ります。モノ・スキルの取引詳細は非当事者に `404` です。
 
 作成・一覧・詳細・更新は同じ取引オブジェクトを返します。作成時は `status: "pending"`、`settlement_status: "estimated"`、`estimates` は希望方法ごとの見込額、`settlement`・`confirmed_shipping_yen`・`purchase_id` は `null`。拒否・取消後は `settlement_status: "none"`、`estimates: []` です。以下は商品価格2,001円、見積460円、確定送料535円の配送承認例です。
 
@@ -380,16 +392,17 @@
 | 出品者の承認・拒否 | `accepted` / `rejected` | 購入者・依頼者。スキル状態の `declined` は通知では `rejected` |
 | 購入者・依頼者の取消 | `cancelled` | 出品者 |
 | 模擬配送の進行・到着 | `mock_in_transit` / `mock_delivered` | 購入者。模擬手配直後の初期状態は、承認通知から取引詳細を開いて確認する |
-| 手渡し・ボックスの受け取り確認 | `completed` | 出品者 |
+| 購入者の受取確認（手渡し・ボックス・配送） | `completed` | 出品者 |
 | スキル依頼の完了 | `completed` | 依頼者 |
 
-同じ種別・依頼ID・イベントは1件です。失敗した操作や一度処理された遷移の再実行では増えません。通知に住所や取引価格は含まれません。`kind` が `product` なら `GET /api/v1/purchase-requests/{request_id}`、`skill` なら `GET /api/v1/skill-requests/{request_id}` を開きます。
+同じ種別・依頼ID・イベントは1件です。失敗した操作や一度処理された遷移の再実行では増えません。通知の `listing_title` は関連するモノまたはスキルの現在の出品名です。取り下げ済みでも参照できます。関連レコードを取得できない場合は `null` です。通知に住所や取引価格は含まれません。`kind` が `product` なら `GET /api/v1/purchase-requests/{request_id}`、`skill` なら `GET /api/v1/skill-requests/{request_id}` を開きます。
 
 | メソッド・パス | リクエストと結果 |
 | --- | --- |
 | `GET /api/v1/me/notifications?unread_only=true&limit=20&offset=0` | 自分宛ての通知をID降順で返す。既定は全件。limitの既定50・最大100、offsetの既定0 |
 | `GET /api/v1/me/notifications/unread-count` | `200` と `{"unread_count":2}`。ページ分割に関係なく、自分宛ての未読の合計 |
 | `PATCH /api/v1/me/notifications/{notification_id}/read` | 本文なし。自分宛ての通知にサーバーの既読時刻を記録し、`200` と通知オブジェクトを返す |
+| `PATCH /api/v1/me/notifications/trades/{kind}/{request_id}/read` | 本文なし。対象取引に紐づく自分宛ての未読を一括で既読にし、`200` と変更件数を返す |
 
 ```json
 [
@@ -398,13 +411,24 @@
     "kind": "product",
     "request_id": 18,
     "event": "accepted",
+    "listing_title": "架空の教科書",
     "created_at": "2026-12-11T01:00:00Z",
     "read_at": null
   }
 ]
 ```
 
-`read_at: null` は未読です。既読化で返るオブジェクトは同じ形で、`read_at` に UTC 時刻が入ります。再度 PATCH しても初回の既読時刻を返します。一覧・件数・取引詳細の取得では既読になりません。存在しない通知・他人宛ての通知の既読化は `404`、トークンなし・無効は `401` です。メール通知は行いません。
+`read_at: null` は未読です。個別既読化で返るオブジェクトは同じ形で、`read_at` に UTC 時刻が入ります。再度 PATCH しても初回の既読時刻を返します。一覧・件数・取引詳細の取得では既読になりません。存在しない通知・他人宛ての通知の個別既読化は `404`、トークンなし・無効は `401` です。
+
+FE は取引詳細の取得に成功した後、例えば `PATCH /api/v1/me/notifications/trades/product/18/read` を呼び出します。スキルの場合は `product` の代わりに `skill` を使います。通知一覧のページ分割に関係なく、本人宛ての未読がすべて対象です。既読済みの時刻は変更しません。対象がなければ `200` と `{"marked_read_count":0}` が返ります。相手側の通知は対象外です。
+
+```json
+{
+  "marked_read_count": 2
+}
+```
+
+メール通知は行いません。
 
 ## 価格予測
 

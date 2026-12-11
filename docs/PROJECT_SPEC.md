@@ -78,10 +78,11 @@ purchases: id (PK), product_id (unique), buyer_uid, purchased_at, price_yen (購
 - GET /api/v1/me/purchase-requests?role=buyer|seller（本人の取引一覧）
 - PATCH /api/v1/purchase-requests/{request_id}（承認・拒否・取消）
 - PATCH /api/v1/purchase-requests/{request_id}/shipping（模擬配送状態）
-- PATCH /api/v1/purchase-requests/{request_id}/complete（模擬の手渡し・ボックス受け取り確認）
+- PATCH /api/v1/purchase-requests/{request_id}/complete（購入者の模擬受取確認。配送は模擬配達後）
 - GET /api/v1/purchase-requests/{request_id}、GET /api/v1/skill-requests/{request_id}（当事者の取引詳細・完了履歴）
 - GET /api/v1/me/favorites、GET /api/v1/me/favorites/skills（自分以外の出品のお気に入り）
 - GET /api/v1/me/notifications、GET /api/v1/me/notifications/unread-count、PATCH /api/v1/me/notifications/{notification_id}/read（相手側への取引通知）
+- PATCH /api/v1/me/notifications/trades/{kind}/{request_id}/read（取引単位で本人宛てを一括既読）
 - POST /api/v1/products/{product_id}/withdraw (認証必須、出品者本人の販売中商品を非表示にする)
 - GET /api/v1/me
 - GET /api/v1/me/products（認証必須、本人のモノ出品一覧）
