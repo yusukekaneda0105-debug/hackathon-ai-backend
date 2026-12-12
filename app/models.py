@@ -56,6 +56,7 @@ class Product(Base):
     )
     title: Mapped[str] = mapped_column(String(120))
     description: Mapped[str] = mapped_column(Text)
+    hazard_warning_code: Mapped[str | None] = mapped_column(String(32))
     category: Mapped[str] = mapped_column(String(60))
     brand: Mapped[str | None] = mapped_column(String(80))
     condition: Mapped[str] = mapped_column(String(8))

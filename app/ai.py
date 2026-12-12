@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from app.auth import FirebaseUser, require_user
-from app.products import Description, Title
+from app.listing_text import Description, Title
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/ai", tags=["ai"])
@@ -81,6 +81,11 @@ class HazardAssessment(BaseModel):
 class HazardWarning(BaseModel):
     code: HazardCode
     reason: str
+
+
+def hazard_warning_for_code(code: str | None) -> HazardWarning | None:
+    reason = HAZARD_REASONS.get(code) if code is not None else None
+    return HazardWarning.model_validate({"code": code, "reason": reason}) if reason else None
 
 
 class HazardCheckResponse(BaseModel):
@@ -183,15 +188,29 @@ def _assess_listing_hazard(
         return HazardCheckResponse(status="inconclusive")
     return HazardCheckResponse(
         status="warning",
-        warning=HazardWarning(code=assessment.category, reason=HAZARD_REASONS[assessment.category]),
+        warning=hazard_warning_for_code(assessment.category),
     )
 
 
-@router.post("/check-listing-hazard", response_model=HazardCheckResponse)
-async def check_listing_hazard(body: HazardCheckRequest, _user: AuthenticatedUser):
+async def assess_listing_hazard(body: HazardCheckRequest) -> HazardCheckResponse:
     project, location, model = _gemini_settings()
     try:
         return await run_in_threadpool(_assess_listing_hazard, project, location, model, body)
     except Exception as exc:
         logger.warning("Gemini listing hazard check failed (%s)", type(exc).__name__)
         raise HTTPException(503, "Listing hazard check is unavailable") from exc
+
+
+@router.post("/check-listing-hazard", response_model=HazardCheckResponse)
+async def check_listing_hazard(body: HazardCheckRequest, _user: AuthenticatedUser):
+    return await assess_listing_hazard(body)
+
+
+async def listing_hazard_code(title: str, description: str) -> HazardCode | None:
+    try:
+        result = await assess_listing_hazard(HazardCheckRequest(title=title, description=description))
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        return None
+    return result.warning.code if result.warning is not None else None
