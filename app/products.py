@@ -2,10 +2,14 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import (
+    AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_serializer, model_validator,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai import HazardWarning, hazard_warning_for_code, listing_hazard_code
+from app.listing_text import Description, Title
 from app.models import Product, ProductPurchaseRequest
 from app.shipping import DEFAULT_DELIVERY_METHOD, DeliveryMethod
 from app.universities import CampusUser as AuthenticatedUser, Session, can_view_listing, ensure_user, listing_scope
@@ -16,8 +20,6 @@ MYSQL_INT_MAX = 2_147_483_647
 ProductID = Annotated[int, Path(gt=0, le=MYSQL_INT_MAX)]
 Condition = Literal["like_new", "good", "fair"]
 UTCDateTime = Annotated[datetime, AfterValidator(lambda value: value.replace(tzinfo=UTC))]
-Title = Annotated[str, Field(min_length=1, max_length=120)]
-Description = Annotated[str, Field(min_length=1, max_length=4000)]
 Category = Annotated[str, Field(min_length=1, max_length=60)]
 Price = Annotated[int, Field(strict=True, gt=0, le=MYSQL_INT_MAX)]
 
@@ -83,6 +85,21 @@ class ProductResponse(BaseModel):
     status: Literal["available", "sold"]
     created_at: UTCDateTime
     updated_at: UTCDateTime
+    hazard_warning: HazardWarning | None = Field(
+        default=None, validation_alias=AliasChoices("hazard_warning", "hazard_warning_code")
+    )
+
+    @field_validator("hazard_warning", mode="before")
+    @classmethod
+    def warning_from_stored_code(cls, value):
+        return hazard_warning_for_code(value) if isinstance(value, str) else value
+
+    @model_serializer(mode="wrap")
+    def omit_empty_warning(self, handler):
+        data = handler(self)
+        if self.hazard_warning is None:
+            data.pop("hazard_warning", None)
+        return data
 
 
 async def pending_purchase_request(session: AsyncSession, product_id: int) -> int | None:
@@ -121,6 +138,7 @@ async def get_product(product_id: ProductID, session: Session, user: Authenticat
 async def create_product(body: ProductCreate, user: AuthenticatedUser, session: Session):
     product = Product(
         seller_uid=user.uid, university_id=user.university_id, is_global=user.developer,
+        hazard_warning_code=await listing_hazard_code(body.title, body.description),
         **body.model_dump(mode="json"),
     )
     async with session.begin():
@@ -133,22 +151,37 @@ async def create_product(body: ProductCreate, user: AuthenticatedUser, session: 
 async def update_product(
     product_id: ProductID, body: ProductUpdate, user: AuthenticatedUser, session: Session
 ):
-    async with session.begin():
-        product = await session.get(Product, product_id, with_for_update=True)
-        if product is None:
-            raise HTTPException(404, "Product not found")
-        if product.withdrawn_at is not None:
-            raise HTTPException(404, "Product not found")
-        if product.seller_uid != user.uid:
-            raise HTTPException(403, "Only the seller can edit this product")
-        if product.status == "sold":
-            raise HTTPException(409, "Product is already sold")
-        if await pending_purchase_request(session, product.id) is not None:
-            raise HTTPException(409, "Product has a pending purchase request")
+    updates = body.model_dump(mode="json", exclude_unset=True)
+    assessed_text = None
+    warning_code = None
+    for attempt in range(4):
+        async with session.begin():
+            product = await session.get(Product, product_id, with_for_update=True, populate_existing=True)
+            if product is None or product.withdrawn_at is not None:
+                raise HTTPException(404, "Product not found")
+            if product.seller_uid != user.uid:
+                raise HTTPException(403, "Only the seller can edit this product")
+            if product.status == "sold":
+                raise HTTPException(409, "Product is already sold")
+            if await pending_purchase_request(session, product.id) is not None:
+                raise HTTPException(409, "Product has a pending purchase request")
 
-        for field, value in body.model_dump(mode="json", exclude_unset=True).items():
-            setattr(product, field, value)
-    return product
+            current_text = (product.title, product.description)
+            new_text = (updates.get("title", product.title), updates.get("description", product.description))
+            if new_text == current_text or new_text == assessed_text:
+                if new_text != current_text:
+                    product.hazard_warning_code = warning_code
+                for field, value in updates.items():
+                    setattr(product, field, value)
+                return product
+
+        # Call Gemini outside the row lock. If concurrent edits change the combined text,
+        # the next iteration reassesses it before saving either the text or its warning.
+        if attempt < 3:
+            warning_code = await listing_hazard_code(*new_text)
+            assessed_text = new_text
+
+    raise HTTPException(409, "Product text changed concurrently; retry the edit")
 
 
 @router.post("/{product_id}/withdraw", status_code=204)
