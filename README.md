@@ -134,6 +134,28 @@ docker compose -p recampus-test exec api python -m unittest discover -s tests -v
 
 実際の API では、販売中の新しい出品200件までから、同じグループで特徴量の距離が近い商品を返します。同じグループに候補がいない場合や未知のカテゴリでは、同じカテゴリで価格が近い商品を返します。候補がなければ空の配列です。実際の中古価格の精度とユーザーにとっての推薦の有用性は未確認です。
 
+### 次の閲覧商品を予測するGRUのオフライン実験
+
+[MerRecの公開プレビュー](https://huggingface.co/datasets/mercari-us/merrec/viewer/default/train) の先頭1,000行から、`c0_name=Women` と `event_id=item_view` の行だけを使いました。該当は680閲覧・79セッションです。`session_id` 内を `stime` 順（同時刻はプレビュー行番号順）に並べ、次の閲覧の `item_id` を予測しました。2023年5月29日を境に、終了が境界前のセッションを学習、開始が境界以後のセッションを評価に使い、境界をまたぐセッションは除外する方式です。実験では複数閲覧の39セッションをGRUの学習に、18セッションを評価に使いました。
+
+学習側に現れた475商品を両方式の候補集合とし、評価側の151件の次閲覧を数えました。候補に存在した正解は5件です。未知の正解も分母に入れた **HitRate@10 は GRU・学習データの人気順ともに1/151件（0.66%）** でした。基準を上回らず、公開プレビューの規模と候補の重なりも小さいため、推薦改善の根拠にはしていません。Re:Campusの実データとの対応は未確認です。既存の教師なし学習であるK-means推薦は維持しています。
+
+実験は Python 3.14 / PyTorch 2.15.0（CPU）で実行しました。再現する場合はPyTorchをアプリとは別の実験環境に導入し、公開プレビューを一時フォルダに取得します。公開プレビューの並びが変われば結果も変わります。
+
+```sh
+sample_dir=$(mktemp -d)
+for offset in 0 100 200 300 400 500 600 700 800 900; do
+  curl -fsS --max-time 15 --max-filesize 2000000 \
+    "https://datasets-server.huggingface.co/rows?dataset=mercari-us%2Fmerrec&config=default&split=train&offset=${offset}&length=100" \
+    -o "$sample_dir/merrec-rows-$offset.json" || break
+done
+python experiments/merrec_gru.py "$sample_dir"/merrec-rows-*.json
+```
+
+データの条件は [MerRecのデータセットカード](https://huggingface.co/datasets/mercari-us/merrec) の CC BY-NC 4.0 を参照してください。データと学習済みモデルはリポジトリやアプリに含めていません。再配布・モデル公開・実サービス利用の前に適用条件を確認します。
+
+価格提案には今回変更を加えていません。MerRecの `price` は成約価格として検証できておらず、日本円の成約価格と商品状態を結び付けた評価用データが不足しています。
+
 ### 再現と API 確認
 
 上記は Docker 上の scikit-learn 1.8.0 で計測した結果です。

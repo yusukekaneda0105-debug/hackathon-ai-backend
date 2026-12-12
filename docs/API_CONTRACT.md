@@ -21,6 +21,7 @@
 | `POST /api/v1/ml/price-estimate` | 不要 | `200`、参考価格と価格帯 |
 | `GET /api/v1/ml/similar-products?product_id=...` | 必須 | `200`、推薦方法と商品オブジェクトの配列 |
 | `POST /api/v1/ai/generate-description` | 必須 | `200`、Gemini が生成した説明文の下書き |
+| `POST /api/v1/ai/check-listing-hazard` | 必須 | `200`、出品者向けの任意の注意喚起 |
 
 ## 大学選択・取引・DM（デモ）
 
@@ -556,6 +557,29 @@ FE は取引詳細の取得に成功した後、例えば `PATCH /api/v1/me/noti
 ```
 
 Vertex AI API、Geminiの呼び出し権限、Cloud Run環境変数が未設定の場合やモデル呼び出しに失敗した場合は `503` を返します。設定は [Gemini / Vertex AI 設定手順](GEMINI_SETUP.md) を参照してください。
+
+## 出品前の危険物チェック
+
+`POST /api/v1/ai/check-listing-hazard` は Firebase ID トークンが必要です。商品フォームのテキストだけを検査し、出品の保存・公開・停止・削除には関与しません。BE が既存の Vertex AI / Gemini 接続を使います。画像・URL・資格情報は送信しません。
+
+```json
+{"title":"モバイルバッテリー","description":"バッテリー本体が膨張しています。"}
+```
+
+入力は `title`（1〜120文字）と `description`（1〜4,000文字）が必須です。前後空白を除いた長さを使い、未定義のキーは `422` です。
+
+| HTTP | 判定と応答例 | FEの扱い |
+| --- | --- | --- |
+| `200` | `{"status":"warning","warning":{"code":"damaged_battery","reason":"膨張や液漏れがある電池の可能性があります。商品の状態と取り扱いを確認してください。"}}` | `warning.reason` を注意喚起として表示する。出品操作は継続可能 |
+| `200` | `{"status":"no_warning","warning":null}` | 警告や安全を保証するメッセージを表示しない |
+| `200` | `{"status":"inconclusive","warning":null}` | 根拠が不足している。危険物の警告は表示しない |
+| `401` | Firebase ID トークンの欠落・無効。既存の `detail` 形式 | 認証エラーとして扱う |
+| `422` | 入力エラー。既存のバリデーションエラー形式 | 入力欄を案内する |
+| `503` | `{"detail":"Gemini project is not configured"}` または `{"detail":"Listing hazard check is unavailable"}`。プロバイダー障害・タイムアウト・不正な判定応答も後者 | 危険物の警告を出さず、必要ならチェックできなかったことだけを案内する。チェックの失敗で出品を止めない |
+
+初期の警告コードは `weapon_like_blade`（武器として記載された、または武器を主用途とする可能性が高い刃物）、`damaged_battery`（膨張や液漏れが記載された電池）、`hazardous_material`（爆発性や強い毒性が明示された物質）です。一般的な「包丁」「ナイフ」という単語だけでは警告しないよう判定します。BE はモデルの判定を構造化して検証し、警告には入力に存在する根拠を求めます。FE に返す理由はBEで定義した短文で、モデルの任意の文章や数値の信頼度を含みません。
+
+このチェックで扱うのは今回指定された範囲の安全上の注意喚起です。確認できたリポジトリ内には、これを規約違反と判断するための出品ルールが見つかっていません。メルカリの各ガイドは参考資料です。メルカリ固有の禁止項目を判定に取り込んでいません。 [武器として使用される可能性が高い品のガイド](https://help.jp.mercari.com/guide/articles/910/)・[危険物のガイド](https://help.jp.mercari.com/guide/articles/883/)・[禁止品一覧](https://help.jp.mercari.com/guide/articles/259/)
 
 ## エラーの形式
 
