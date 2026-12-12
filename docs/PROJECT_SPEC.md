@@ -126,7 +126,7 @@ FastAPIのOpenAPI自動生成を活用する。入力項目/エラー形式は�
 ### 商品カードの危険物警告
 
 - 出品時と商品名・説明文の変更時にBEで判定し、注意喚起のコードだけを `products.hazard_warning_code` に保存する。未検知・判定不能・サービス障害では空にして保存を続ける。既存商品を一括で再判定しない。
-- FEは商品オブジェクトに `hazard_warning?: { code: "weapon_like_blade" | "damaged_battery" | "hazardous_material"; reason: string }` がある場合だけ警告を表示する。例は `{"id":43,"hazard_warning":{"code":"damaged_battery","reason":"膨張や液漏れがある電池の可能性があります。商品の状態と取り扱いを確認してください。"}}`。理由はBEの固定文言とし、一覧取得では判定しない。出品や購入を止める条件には使わない。
+- FEは商品オブジェクトに `hazard_warning?: { code: "weapon_like_blade" | "damaged_battery" | "hazardous_material"; reason: string }` がある場合だけ警告を表示する。例は `{"id":43,"hazard_warning":{"code":"damaged_battery","reason":"膨張や液漏れがある電池の可能性があります。商品の状態と取り扱いを確認してください。"}}`。理由はBEの固定文言とし、一覧取得では判定しない。 商品の大学別閲覧権限を適用したうえで警告を返す。出品や購入を止める条件には使わない。
 - フォームの任意チェックと商品保存時の判定は独立する。クライアントから警告を指定する項目は設けない。入出力の詳細は [API契約](API_CONTRACT.md#商品カードに表示する危険物警告) を参照。
 
 ### ML API の実装契約

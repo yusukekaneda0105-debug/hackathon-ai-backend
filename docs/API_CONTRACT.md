@@ -309,7 +309,7 @@ DM は `/api/v1/trades/{kind}/{request_id}`（`kind=product|skill`）を起点�
 }
 ```
 
-FE向けの型は `hazard_warning?: { code: "weapon_like_blade" | "damaged_battery" | "hazardous_material"; reason: string }` です。警告がない場合はキーが省略され、カードに警告や安全表示は出しません。表示用の理由は保存済みコードに対応するBEの固定文言です。一覧・詳細の取得で判定サービスを呼び出しません。
+FE向けの型は `hazard_warning?: { code: "weapon_like_blade" | "damaged_battery" | "hazardous_material"; reason: string }` です。警告がない場合はキーが省略され、カードに警告や安全表示は出しません。表示用の理由は保存済みコードに対応するBEの固定文言です。一覧・詳細の取得で判定サービスを呼び出しません。 警告がある商品にも既存の大学別閲覧権限を適用します。
 
 商品を作成するときと、編集で商品名または説明文が変わったときに、BEが保存する商品名・説明文の組を判定します。未検知・判定不能・サービス障害では警告を保存せず、編集時は以前の警告を消去します。価格や画像などだけの編集では判定せず、保存済みの警告を維持します。他の編集が重なった場合は最新の商品名・説明文を確認し直し、競合が続けば `409`（`Product text changed concurrently; retry the edit`）を返します。
 
